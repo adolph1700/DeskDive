@@ -74,10 +74,16 @@ If any are found, DeskDive lists them dynamically under setup step 2 (machines w
 | Tool | Purpose |
 | --- | --- |
 | `desktop_observe` | Capture a HUD-excluded screenshot and display geometry (`monitor_id`, `max_size` optional). |
-| `desktop_act` | Submit one action or update with the observed envelope (`post_action` defaults to `automatic`; `client_managed` skips optional verification for point moves, clicks, and scrolls while keeping local review and progress checks. `return_observation` optionally returns a fresh post-action JPEG without losing applied receipts on capture failure). |
+| `desktop_act` | Submit one action or update with the observed envelope. Optional `observe: true` returns a post-action image when an individual action applies. |
 | `overlay_annotate` | Draw click-through highlights (`circle`, `box`, `arrow`, `label`) or clear with an empty list. |
 | `session_status` | Read current state (`Active`, `Paused`, `Reviewing`, etc.) and revision counters. |
 | `session_resume` | Resume a paused or stopped session explicitly. |
 | `session_stop` | Halt automation, release held inputs, and flush pending audio immediately. |
+
+`post_action` defaults to `automatic`; `client_managed` skips optional verification for point moves, clicks, and scrolls while keeping local review and progress checks. `return_observation: true` optionally returns a fresh JPEG for those actions and cannot be combined with `observe: true`.
+
+With `observe: true`, omitted `monitor_id` and `max_size` retain the last valid viewport used for the action on this connection, including its crop. Selecting a different monitor clears the previous crop. Use a separate `desktop_observe` to choose a full desktop view. Plans, pending reviews, rejected actions and block outcomes do not return an inline image.
+
+An applied action is not rolled back if its post-action observation fails or the session changes. The reply retains the action receipt with `observation.status: "unavailable"` and `observation.retry_action: false`; request a new observation instead of repeating input. A fresh image is a new observation, not proof that the target application has rendered the intended effect. For an unchanged follow-up, use the inline observation ID with the matching viewport options.
 
 Pass `--headless` to keep desktop tools available without rendering the floating HUD pill.
