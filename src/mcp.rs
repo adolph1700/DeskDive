@@ -256,7 +256,7 @@ fn tools() -> Value {
                 "roi":rect,
                 "since_observation_id":{"type":"integer","minimum":0,"description":"Pass the latest observation ID from this connection to omit unchanged images."}
             }}},
-        {"name":"desktop_act","description":"Submit one action or update with the observed envelope. Guide blocks desktop input. DryRun returns a plan. StepConfirm and destructive actions require local confirmation. Pass observe:true (with optional max_size/monitor_id) to return the updated frame inline when the action applies.","inputSchema":{
+        {"name":"desktop_act","description":"Submit one action or update with the observed envelope. Guide blocks desktop input. DryRun returns a plan. StepConfirm and destructive actions require local confirmation. Pass observe:true to return a post-action frame when the action applies; omitted capture options keep the last valid viewport on this connection (monitor, crop, max_size). An explicit different monitor clears the old crop. A failed capture returns the applied receipt with observation unavailable; observe again, never retry the action.","inputSchema":{
             "type":"object","properties":{"envelope":envelope,"action":action,"update":update,"observe":{"type":"boolean"},"max_size":{"type":"array","items":positive,"minItems":2,"maxItems":2},"monitor_id":{"type":"string","minLength":1}},"additionalProperties":false}},
         {"name":"overlay_annotate","description":"Append shapes on the captured desktop, including in Guide. An empty list clears the canvas. Unavailable during review.","inputSchema":{
             "type":"object","properties":{"envelope":envelope,"base_revision":number,"shapes":{"type":"array","items":shape}},"required":["shapes"],"additionalProperties":false}},
@@ -447,7 +447,9 @@ async fn call(
                 .await
                 .map_err(host_error)?
             {
-                ObserveResult::Full(obs) => screenshot_encoded(header, obs, request, last).await,
+                ObserveResult::Full(obs) => {
+                    screenshot_encoded(header, obs, request, last, None).await
+                }
                 ObserveResult::Unchanged { observation_id, .. } => {
                     let view = last
                         .as_mut()
@@ -462,6 +464,17 @@ async fn call(
             };
         }
         "desktop_act" => {
+            // Match desktop_observe: explicit null must not silently widen
+            // the requested capture to the default display/size.
+            if ["monitor_id", "max_size"]
+                .iter()
+                .any(|key| args.get(*key).is_some_and(Value::is_null))
+            {
+                return Err(error(
+                    -32602,
+                    "Omit unused capture options instead of passing null",
+                ));
+            }
             let act: Act = params(args)?;
             if act
                 .monitor_id
@@ -483,13 +496,28 @@ async fn call(
                 ) => update,
                 _ => return Err(error(-32602, "Provide one action or semantic update")),
             };
+            let header = act.envelope.unwrap_or_else(implicit);
+            // Unlike an independent observe, an inline follow-up should not
+            // silently expand the viewport the client used for the action.
+            let scope = last.as_ref().filter(|view| {
+                header.observation_id == Some(view.id) && status.observation_id == Some(view.id)
+            });
+            let roi = scope.and_then(|view| {
+                if act.monitor_id.is_none() || act.monitor_id == view.monitor_id {
+                    view.roi
+                } else {
+                    None
+                }
+            });
             let obs = act.observe.then_some(Observe {
-                monitor_id: act.monitor_id,
-                max_size: act.max_size,
-                roi: None,
+                monitor_id: act
+                    .monitor_id
+                    .or_else(|| scope.and_then(|v| v.monitor_id.clone())),
+                max_size: act.max_size.or_else(|| scope.and_then(|v| v.max_size)),
+                roi,
                 since_observation_id: None,
             });
-            (act.envelope.unwrap_or_else(implicit), update, obs)
+            (header, update, obs)
         }
         _ => {
             let annotation: Annotate = params(args)?;
@@ -514,38 +542,93 @@ async fn call(
     if let Some(obs_req) = observe_after
         && applied
     {
-        return attach_observation(host, result, obs_req, last).await;
+        return attach_observation(host, &status, result, obs_req, last).await;
     }
     Ok(result)
 }
 
 async fn attach_observation(
     host: &dyn Host,
-    mut action_reply: Value,
+    before: &ControlStatus,
+    action_reply: Value,
     request: Observe,
     last: &mut Option<SentView>,
 ) -> Result<Value, Value> {
-    let status = host.status().await.map_err(host_error)?;
-    if control::blocked(status.state) {
-        return Ok(action_reply);
+    // SubmissionOutcome::Applied is irreversible. A failed read must not
+    // be mistaken for a failed action (and retried by the client).
+    let mut receipt = action_reply["structuredContent"].clone();
+    let attempt = async {
+        let status = host.status().await.map_err(host_error)?;
+        if control::blocked(status.state) {
+            return Err(blocked(status.state));
+        }
+        // The submission increments the server's sequence once. Do not
+        // associate a different session or intervening command with its receipt.
+        if status.session_id != before.session_id
+            || status.generation_id != before.generation_id
+            || status.execution_epoch != before.execution_epoch
+            || Some(status.next_seq) != before.next_seq.checked_add(1)
+            || status.grant_owner.is_some()
+        {
+            return Err(error(-32000, "Session or command changed after action"));
+        }
+        let capture = CaptureRequest {
+            monitor_id: request.monitor_id.clone(),
+            max_size: request.max_size,
+        };
+        let obs = match host
+            .observe_since(capture, request.roi, None)
+            .await
+            .map_err(host_error)?
+        {
+            ObserveResult::Full(obs) => obs,
+            ObserveResult::Unchanged { .. } => {
+                return Err(error(-32603, "Expected a full post-action observation"));
+            }
+        };
+        let mut candidate = None;
+        let shot = screenshot_encoded(
+            envelope(&status),
+            obs,
+            request,
+            &mut candidate,
+            Some(receipt.clone()),
+        )
+        .await?;
+        // Capture/encoding can cross a local Stop, session reset or another
+        // client's observe. Do not publish or remember that superseded frame.
+        let after = host.status().await.map_err(host_error)?;
+        if control::blocked(after.state) {
+            return Err(blocked(after.state));
+        }
+        if after.session_id != status.session_id
+            || after.generation_id != status.generation_id
+            || after.execution_epoch != status.execution_epoch
+            || after.next_seq != status.next_seq
+            || after.scene_revision != status.scene_revision
+            || after.grant_owner.is_some()
+            || after.observation_id != candidate.as_ref().map(|view| view.id)
+        {
+            return Err(error(
+                -32000,
+                "Session or observation changed during capture",
+            ));
+        }
+        *last = candidate;
+        Ok(shot)
     }
-    let capture = CaptureRequest {
-        monitor_id: request.monitor_id.clone(),
-        max_size: request.max_size,
-    };
-    let obs = host.observe(capture, None).await.map_err(host_error)?;
-    let mut shot = screenshot_encoded(envelope(&status), obs, request, last).await?;
-    if let Some(action_meta) = action_reply.get_mut("structuredContent")
-        && let Some(content) = shot.get_mut("content").and_then(Value::as_array_mut)
-        && let Some(meta_text) = content.first_mut().and_then(|v| v.get_mut("text"))
-        && let Some(mut meta) = meta_text
-            .as_str()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok())
-    {
-        meta["action"] = action_meta.take();
-        *meta_text = json!(meta.to_string());
+    .await;
+    match attempt {
+        Ok(shot) => Ok(shot),
+        Err(observation_error) => {
+            receipt["observation"] = json!({
+                "status": "unavailable",
+                "error": observation_error,
+                "retry_action": false,
+            });
+            Ok(tool_result(receipt, false))
+        }
     }
-    Ok(shot)
 }
 
 fn submission_result(outcome: SubmissionOutcome) -> Result<Value, Value> {
@@ -618,6 +701,9 @@ fn submission_result(outcome: SubmissionOutcome) -> Result<Value, Value> {
 struct SentView {
     id: u64,
     token: Option<ObserveToken>,
+    monitor_id: Option<String>,
+    max_size: Option<(u32, u32)>,
+    roi: Option<Rect>,
 }
 
 async fn screenshot_encoded(
@@ -625,6 +711,7 @@ async fn screenshot_encoded(
     mut observation: HostObservation,
     request: Observe,
     last: &mut Option<SentView>,
+    action: Option<Value>,
 ) -> Result<Value, Value> {
     let id = observation.observation_id;
     let bounds = observation.bounds;
@@ -643,8 +730,14 @@ async fn screenshot_encoded(
     .map_err(|_| error(-32603, "Image encoder unavailable"))?
     .map_err(|err| error(-32603, err.to_string()))?;
     header.observation_id = Some(id);
-    *last = Some(SentView { id, token });
-    let meta = json!({
+    *last = Some(SentView {
+        id,
+        token,
+        monitor_id: monitor_id.clone(),
+        max_size: request.max_size,
+        roi: request.roi,
+    });
+    let mut meta = json!({
         "monitor_id": monitor_id,
         "max_size": request.max_size,
         "roi": request.roi,
@@ -657,6 +750,9 @@ async fn screenshot_encoded(
         "observation_id": id,
         "envelope": header,
     });
+    if let Some(action) = action {
+        meta["action"] = action;
+    }
     // Clients such as Codex CLI drop the sibling image if structuredContent is present.
     Ok(json!({
         "content": [

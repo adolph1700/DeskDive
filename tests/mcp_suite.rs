@@ -1166,3 +1166,230 @@ async fn act_with_observe_skips_capture_when_reviewing() {
     assert_eq!(result["structuredContent"]["status"], "reviewing");
     assert_eq!(result["content"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn inline_observe_failed_capture_can_recover_with_observe_only() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let responses = exchange(
+        &control,
+        &[
+            call(1, "desktop_observe", json!({})),
+            call(
+                2,
+                "desktop_act",
+                json!({"action":{"text":"first"},"observe":true,"monitor_id":"missing"}),
+            ),
+            call(3, "desktop_observe", json!({})),
+            call(
+                4,
+                "desktop_act",
+                json!({"action":{"text":"second"},"observe":true}),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(
+        responses[1]["result"]["structuredContent"]["status"],
+        "executed"
+    );
+    assert_eq!(
+        responses[1]["result"]["structuredContent"]["observation"]["retry_action"],
+        false
+    );
+    assert_eq!(
+        responses[1]["result"]["structuredContent"]["observation"]["status"],
+        "unavailable"
+    );
+    assert_eq!(responses[2]["result"]["content"][1]["type"], "image");
+    let meta: Value = serde_json::from_str(
+        responses[3]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(meta["action"]["status"], "executed");
+    let applied = io.applied.lock().unwrap();
+    let text = applied
+        .iter()
+        .filter_map(|(_, p)| {
+            if let Primitive::Text(s) = p {
+                Some(s.as_str())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(text, vec!["first", "second"]);
+}
+
+#[tokio::test]
+async fn inline_observation_supports_differential_followup() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    let (server_read, server_write) = tokio::io::split(server);
+    let (client_read, mut writer) = tokio::io::split(client);
+    let mut reader = BufReader::new(client_read);
+    let task = tokio::spawn(serve_rw(control, BufReader::new(server_read), server_write));
+    async fn request<R: tokio::io::AsyncBufRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
+        reader: &mut R,
+        writer: &mut W,
+        request: Value,
+    ) -> Value {
+        writer
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).await.unwrap() > 0);
+        serde_json::from_str(&line).unwrap()
+    }
+    request(
+        &mut reader,
+        &mut writer,
+        call(1, "desktop_observe", json!({})),
+    )
+    .await;
+    let inline = request(
+        &mut reader,
+        &mut writer,
+        call(
+            2,
+            "desktop_act",
+            json!({"action":{"text":"hi"},"observe":true}),
+        ),
+    )
+    .await;
+    let result = &inline["result"];
+    assert_eq!(result["content"][1]["type"], "image");
+    let meta: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(meta["action"]["status"], "executed");
+    let id = meta["observation_id"].as_u64().unwrap();
+    let unchanged = request(
+        &mut reader,
+        &mut writer,
+        call(3, "desktop_observe", json!({"since_observation_id":id})),
+    )
+    .await;
+    assert_eq!(
+        unchanged["result"]["structuredContent"]["status"],
+        "unchanged"
+    );
+    assert_eq!(unchanged["result"]["content"].as_array().unwrap().len(), 1);
+    writer.shutdown().await.unwrap();
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn inline_observe_rejects_explicit_null_capture_selector_before_action() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let replies = exchange(
+        &control,
+        &[
+            call(
+                1,
+                "desktop_act",
+                json!({"action":{"text":"never apply"},"observe":true,"monitor_id":null}),
+            ),
+            call(
+                2,
+                "desktop_act",
+                json!({"action":{"text":"never apply"},"observe":true,"max_size":null}),
+            ),
+        ],
+    )
+    .await;
+    assert!(io.applied.lock().unwrap().is_empty());
+    assert!(replies.iter().all(|r| r["error"]["code"] == -32602));
+}
+
+#[tokio::test]
+async fn inline_observe_omitted_scope_does_not_widen_previously_scoped_view() {
+    let display = |id: &str, x, width| MonitorInfo {
+        id: id.into(),
+        bounds: Rect {
+            x,
+            y: 0,
+            width,
+            height: 100,
+        },
+        scale_factor: 1.,
+        primary: x == 0,
+        work_area: None,
+    };
+    let desktop = Arc::new(
+        FakeDesktop::with_monitors(vec![display("A", 0, 200), display("B", 200, 300)]).unwrap(),
+    );
+    let io = Arc::new(Recorder::default());
+    let control = io.start_with(desktop, io.io.clone()).await;
+    let roi = json!({"x":10,"y":10,"width":100,"height":60});
+    let replies = exchange(
+        &control,
+        &[
+            call(
+                1,
+                "desktop_observe",
+                json!({"monitor_id":"A","roi":roi,"max_size":[50,30]}),
+            ),
+            call(
+                2,
+                "desktop_act",
+                json!({"action":{"move":{"target":{"point":{"x":0.5,"y":0.5}}}},"observe":true}),
+            ),
+            call(3, "desktop_act", json!({"action":{"move":{"target":{"point":{"x":0.5,"y":0.5}}}},"observe":true,"monitor_id":"B","max_size":[150,50]})),
+            call(4, "desktop_act", json!({"action":{"move":{"target":{"point":{"x":0.5,"y":0.5}}}},"observe":true})),
+        ],
+    )
+    .await;
+    let parse = |v: &Value| -> Value {
+        serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let before = parse(&replies[0]);
+    let after = parse(&replies[1]);
+    assert_eq!(after["action"]["status"], "executed");
+    for key in ["monitor_id", "roi", "max_size", "bounds", "width", "height"] {
+        assert_eq!(
+            after[key], before[key],
+            "inline capture widened/changed {key}; {after}"
+        );
+    }
+    // An explicitly selected monitor clears the previous ROI and becomes the
+    // viewport for the following inline capture.
+    for reply in &replies[2..] {
+        let meta = parse(reply);
+        assert_eq!(meta["action"]["status"], "executed");
+        assert_eq!(meta["monitor_id"], "B");
+        assert_eq!(meta["roi"], Value::Null);
+        assert_eq!(meta["max_size"], json!([150, 50]));
+        assert_eq!(
+            meta["bounds"],
+            json!({"x":200,"y":0,"width":300,"height":100})
+        );
+        assert_eq!(meta["width"], 150);
+        assert_eq!(meta["height"], 50);
+    }
+}
+
+#[tokio::test]
+async fn inline_observe_first_action_without_prior_observation_is_supported() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let result = exchange(
+        &control,
+        &[call(
+            1,
+            "desktop_act",
+            json!({"action":{"text":"first action"},"observe":true}),
+        )],
+    )
+    .await
+    .remove(0);
+    let metadata: Value =
+        serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(metadata["action"]["status"], "executed", "{result}");
+    assert_eq!(result["result"]["content"][1]["type"], "image");
+    assert_eq!(io.applied.lock().unwrap().len(), 1);
+}
