@@ -395,6 +395,38 @@ fn keycode(key: &str) -> Result<u16, DesktopError> {
     })
 }
 
+impl MacDesktop {
+    fn pointer_location(&self, x: i32, y: i32) -> Result<CGPoint, DesktopError> {
+        self.screens
+            .read()
+            .unwrap()
+            .iter()
+            .find(|s| s.pixels.contains(x, y))
+            .map(|s| s.to_point(x, y))
+            .ok_or_else(|| DesktopError::InvalidInput(format!("display gap ({x}, {y})")))
+    }
+
+    fn post_button(
+        &self,
+        button: MouseButton,
+        pressed: bool,
+        location: CGPoint,
+    ) -> Result<(), DesktopError> {
+        let mut state = self.input.lock().unwrap();
+        let (b, down, up, _) = button_events(button);
+        let event =
+            CGEvent::new_mouse_event(source()?, if pressed { down } else { up }, location, b)
+                .map_err(event_error)?;
+        event.set_integer_value_field(Field::MOUSE_EVENT_CLICK_STATE, state.clicks.max(1).into());
+        post(&event);
+        state.held.retain(|&held| held != button);
+        if pressed {
+            state.held.push(button);
+        }
+        Ok(())
+    }
+}
+
 impl Driver for MacDesktop {
     fn core(&self) -> &DesktopCore {
         &self.core
@@ -433,14 +465,7 @@ impl Driver for MacDesktop {
     }
 
     fn move_to(&self, x: i32, y: i32) -> Result<(), DesktopError> {
-        let p = self
-            .screens
-            .read()
-            .unwrap()
-            .iter()
-            .find(|s| s.pixels.contains(x, y))
-            .ok_or_else(|| DesktopError::InvalidInput(format!("display gap ({x}, {y})")))?
-            .to_point(x, y);
+        let p = self.pointer_location(x, y)?;
         let state = self.input.lock().unwrap();
         let (button, kind) = match state.held.last() {
             Some(&button) => {
@@ -459,18 +484,18 @@ impl Driver for MacDesktop {
     }
 
     fn button(&self, button: MouseButton, pressed: bool) -> Result<(), DesktopError> {
-        let mut state = self.input.lock().unwrap();
-        let (b, down, up, _) = button_events(button);
-        let p = cursor()?;
-        let event = CGEvent::new_mouse_event(source()?, if pressed { down } else { up }, p, b)
-            .map_err(event_error)?;
-        event.set_integer_value_field(Field::MOUSE_EVENT_CLICK_STATE, state.clicks.max(1).into());
-        post(&event);
-        state.held.retain(|&held| held != button);
-        if pressed {
-            state.held.push(button);
-        }
-        Ok(())
+        self.post_button(button, pressed, cursor()?)
+    }
+
+    fn button_at(
+        &self,
+        button: MouseButton,
+        pressed: bool,
+        (x, y): (i32, i32),
+    ) -> Result<(), DesktopError> {
+        // Quartz can report the previous cursor position while a posted move
+        // is still in flight. Drag edges already have resolved locations.
+        self.post_button(button, pressed, self.pointer_location(x, y)?)
     }
 
     fn wheel(&self, delta: i32) -> Result<(), DesktopError> {
