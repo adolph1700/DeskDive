@@ -257,11 +257,14 @@ fn tools() -> Value {
                 "roi":rect,
                 "since_observation_id":{"type":"integer","minimum":0,"description":"Pass the latest observation ID from this connection to omit unchanged images."}
             }}},
-        {"name":"desktop_act","description":"Submit one action or update with the observed envelope. Guide blocks desktop input. DryRun returns a plan. StepConfirm and destructive actions require local confirmation.","inputSchema":{
+        {"name":"desktop_act","description":"Submit one action or update with the observed envelope. Guide blocks desktop input. DryRun returns a plan. StepConfirm and destructive actions require local confirmation. Pass observe:true (with optional max_size/monitor_id) to return the updated frame inline when the action applies.","inputSchema":{
             "type":"object","properties":{
                 "envelope":envelope,"action":action,"update":update,
                 "post_action":{"type":"string","enum":["automatic","client_managed"],"default":"automatic","description":"For point moves, clicks and scrolls, client_managed skips optional verification. Local review and progress checks still apply."},
-                "return_observation":{"type":"boolean","default":false,"description":"Return a fresh JPEG after applying a point move, click or scroll. A missing image does not undo the action."}
+                "return_observation":{"type":"boolean","default":false,"description":"Return a fresh JPEG after applying a point move, click or scroll. A missing image does not undo the action."},
+                "observe":{"type":"boolean"},
+                "max_size":{"type":"array","items":positive,"minItems":2,"maxItems":2},
+                "monitor_id":{"type":"string","minLength":1}
             },"additionalProperties":false}},
         {"name":"overlay_annotate","description":"Append shapes on the captured desktop, including in Guide. An empty list clears the canvas. Unavailable during review.","inputSchema":{
             "type":"object","properties":{"envelope":envelope,"base_revision":number,"shapes":{"type":"array","items":shape}},"required":["shapes"],"additionalProperties":false}},
@@ -281,6 +284,10 @@ struct Act {
     post_action: PostAction,
     #[serde(default)]
     return_observation: bool,
+    #[serde(default)]
+    observe: bool,
+    max_size: Option<(u32, u32)>,
+    monitor_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -432,7 +439,7 @@ async fn call(
         }
         header
     };
-    let (header, update, options) = match name {
+    let (header, update, options, observe_after) = match name {
         "desktop_observe" => {
             let request = capture_params(args)?;
             let capture = CaptureRequest {
@@ -452,25 +459,8 @@ async fn call(
                 .await
                 .map_err(host_error)?
             {
-                ObserveResult::Full(mut obs) => {
-                    let id = obs.observation_id;
-                    let token = obs.take_observe_token();
-                    let monitor_id = token
-                        .as_ref()
-                        .and_then(|t| t.monitor_id.clone())
-                        .or(request.monitor_id);
-                    let (mut meta, image) = encode_observation(obs).await?;
-                    header.observation_id = Some(id);
-                    meta["monitor_id"] = json!(monitor_id);
-                    meta["max_size"] = json!(request.max_size);
-                    meta["roi"] = json!(request.roi);
-                    meta["envelope"] = json!(header);
-                    *last = Some(SentView {
-                        id,
-                        token,
-                        cropped: request.roi.is_some(),
-                    });
-                    Ok(image_result(meta, image))
+                ObserveResult::Full(obs) => {
+                    screenshot_encoded(header, obs, request, last, None).await
                 }
                 ObserveResult::Unchanged { observation_id, .. } => {
                     let view = last
@@ -487,11 +477,22 @@ async fn call(
         }
         "desktop_act" => {
             let act: Act = params(args)?;
+            if act.observe && act.return_observation {
+                return Err(error(-32602, "Choose observe or return_observation"));
+            }
             if act.return_observation && last.as_ref().is_some_and(|view| view.cropped) {
                 return Err(error(
                     -32602,
                     "After a crop, omit return_observation and use desktop_observe with roi.",
                 ));
+            }
+            if act
+                .monitor_id
+                .as_ref()
+                .is_some_and(|id| id.trim().is_empty())
+                || matches!(act.max_size, Some((0, _) | (_, 0)))
+            {
+                return Err(error(-32602, "Invalid capture region or size"));
             }
             let update = match (act.action, act.update) {
                 (Some(action), None) => Update::Ready(action),
@@ -509,7 +510,13 @@ async fn call(
                 post_action: act.post_action,
                 return_observation: act.return_observation,
             };
-            (act.envelope.unwrap_or_else(implicit), update, options)
+            let obs = act.observe.then_some(Observe {
+                monitor_id: act.monitor_id,
+                max_size: act.max_size,
+                roi: None,
+                since_observation_id: None,
+            });
+            (act.envelope.unwrap_or_else(implicit), update, options, obs)
         }
         _ => {
             let annotation: Annotate = params(args)?;
@@ -522,6 +529,7 @@ async fn call(
                     changes: annotation.shapes,
                 },
                 SubmitOptions::default(),
+                None,
             )
         }
     };
@@ -530,7 +538,39 @@ async fn call(
         .submit_with_options(Some(GrantOwner::Mcp), header, update, options)
         .await
         .map_err(host_error)?;
-    submission_result(reply, options.return_observation, last).await
+    let applied = matches!(reply.outcome, SubmissionOutcome::Applied { .. });
+    let result = submission_result(reply, options.return_observation, last).await?;
+    if let Some(obs_req) = observe_after
+        && applied
+    {
+        return attach_observation(host, result, obs_req, last).await;
+    }
+    Ok(result)
+}
+
+async fn attach_observation(
+    host: &dyn Host,
+    action_reply: Value,
+    request: Observe,
+    last: &mut Option<SentView>,
+) -> Result<Value, Value> {
+    let status = host.status().await.map_err(host_error)?;
+    if control::blocked(status.state) {
+        return Ok(action_reply);
+    }
+    let capture = CaptureRequest {
+        monitor_id: request.monitor_id.clone(),
+        max_size: request.max_size,
+    };
+    let obs = host.observe(capture, None).await.map_err(host_error)?;
+    screenshot_encoded(
+        envelope(&status),
+        obs,
+        request,
+        last,
+        action_reply.get("structuredContent").cloned(),
+    )
+    .await
 }
 
 async fn submission_result(
@@ -629,6 +669,36 @@ struct SentView {
     id: u64,
     token: Option<ObserveToken>,
     cropped: bool,
+}
+
+async fn screenshot_encoded(
+    mut header: Envelope,
+    mut observation: HostObservation,
+    request: Observe,
+    last: &mut Option<SentView>,
+    action: Option<Value>,
+) -> Result<Value, Value> {
+    let id = observation.observation_id;
+    let token = observation.take_observe_token();
+    let monitor_id = token
+        .as_ref()
+        .and_then(|t| t.monitor_id.clone())
+        .or(request.monitor_id);
+    let (mut meta, image) = encode_observation(observation).await?;
+    header.observation_id = Some(id);
+    meta["monitor_id"] = json!(monitor_id);
+    meta["max_size"] = json!(request.max_size);
+    meta["roi"] = json!(request.roi);
+    meta["envelope"] = json!(header);
+    if let Some(action) = action {
+        meta["action"] = action;
+    }
+    *last = Some(SentView {
+        id,
+        token,
+        cropped: request.roi.is_some(),
+    });
+    Ok(image_result(meta, image))
 }
 
 async fn encode_observation(observation: HostObservation) -> Result<(Value, String), Value> {

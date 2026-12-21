@@ -1684,3 +1684,83 @@ async fn guide_mcp_keeps_annotations_on_the_drawn_monitor() {
     exchange(&control, &[draw(4)]).await;
     assert_eq!(centers(), [(-960, 837), (1280, 720)]);
 }
+
+#[tokio::test]
+async fn act_with_observe_returns_action_receipt_and_fresh_frame_inline() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let first = exchange(&control, &[call(1, "desktop_observe", json!({}))]).await;
+    let obs: Value =
+        serde_json::from_str(first[0]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let inline = exchange(
+        &control,
+        &[call(
+            2,
+            "desktop_act",
+            json!({
+                "envelope": obs["envelope"],
+                "action": {"text": "hi"},
+                "observe": true,
+                "max_size": [64, 48]
+            }),
+        )],
+    )
+    .await;
+    let result = &inline[0]["result"];
+    assert!(
+        result.get("structuredContent").is_none(),
+        "image-bearing replies must omit structuredContent for Codex CLI"
+    );
+    let content = result["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["mimeType"], "image/jpeg");
+    let meta: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(meta["action"]["status"], "executed");
+    assert_eq!(meta["max_size"], json!([64, 48]));
+    assert!(meta["observation_id"].as_u64().unwrap() > obs["observation_id"].as_u64().unwrap());
+    // Returned envelope is immediately usable for a follow-up act.
+    let followup = exchange(
+        &control,
+        &[call(
+            3,
+            "desktop_act",
+            json!({
+                "envelope": meta["envelope"],
+                "action": {"text": "!"},
+                "observe": false
+            }),
+        )],
+    )
+    .await;
+    assert_eq!(
+        followup[0]["result"]["structuredContent"]["status"],
+        "executed"
+    );
+    assert!(followup[0]["result"]["content"].as_array().unwrap().len() == 1);
+}
+
+#[tokio::test]
+async fn act_with_observe_skips_capture_when_reviewing() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let first = exchange(&control, &[call(1, "desktop_observe", json!({}))]).await;
+    let obs: Value =
+        serde_json::from_str(first[0]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let review = exchange(
+        &control,
+        &[call(
+            2,
+            "desktop_act",
+            json!({
+                "envelope": obs["envelope"],
+                "action": {"key": {"chord": ["Delete"]}},
+                "observe": true
+            }),
+        )],
+    )
+    .await;
+    let result = &review[0]["result"];
+    assert_eq!(result["structuredContent"]["status"], "reviewing");
+    assert_eq!(result["content"].as_array().unwrap().len(), 1);
+}
