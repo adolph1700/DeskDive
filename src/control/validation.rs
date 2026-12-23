@@ -146,7 +146,7 @@ impl ControlValidation {
     pub fn action_block(block: &ActionBlock) -> Result<(), ControlError> {
         require(
             (1..=ActionBlock::MAX_STEPS).contains(&block.steps().len()),
-            "Expected 1 to 3 steps",
+            &format!("Expected 1 to {} steps", ActionBlock::MAX_STEPS),
         )?;
         block
             .steps()
@@ -169,6 +169,7 @@ fn nonblank(text: &str) -> Result<(), ControlError> {
 
 fn check_target(field: &str, target: &Target) -> Result<(), ControlError> {
     match target {
+        Target::Node(_) => Ok(()),
         Target::Point(p) => point(&format!("{field}.point"), *p),
         Target::Query(query) => require(
             !query.trim().is_empty(),

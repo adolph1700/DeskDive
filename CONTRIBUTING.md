@@ -1,6 +1,6 @@
 # Contributing to DeskDive
 
-DeskDive is built around a small core (~10-14 MB single native binary across macOS, Windows, and Linux) and fast iteration. Because the primary maintainer's workstation runs Linux X11, community contributions across macOS, Windows, Wayland compositors, and local model setups are essential. See [`GOVERNANCE.md`](GOVERNANCE.md) for priority platform areas and the path to becoming a Triage Collaborator or Platform Maintainer.
+DeskDive is built around a small core (~13.5-17.0 MiB single native binary, <= 21 MiB ceiling across macOS, Windows, and Linux) and fast iteration. Because the primary maintainer's workstation runs Linux X11, community contributions across macOS, Windows, Wayland compositors, and local model setups are essential. See [`GOVERNANCE.md`](GOVERNANCE.md) for priority platform areas and the path to becoming a Triage Collaborator or Platform Maintainer.
 
 DeskDive follows a **two-track contribution model: small focused PRs merged directly, and large or core-area proposals consolidated per release**: narrow, verified fixes are lightweight to open and merge directly, while larger features and core-area changes are queued by default for batch architectural consolidation in an upcoming release so the codebase stays cohesive and contributors do not spend time repeatedly rebasing. Safety, licensing, binary-size, and verification standards before merge remain strict.
 
@@ -26,7 +26,7 @@ For any of the following, please open a concise Issue, concrete hardware reprodu
 - Changes to the core control state machine (`src/control/`), `src/session.rs`, `src/mcp.rs`, or IPC protocol compatibility
 - Cross-platform refactors or large new features (`size/L`, over 400 non-lockfile lines)
 - Work overlapping multiple open proposals in the same module
-- New dependencies that meaningfully grow the ~10-14 MB release binary
+- New dependencies that meaningfully grow the ~13.5-17.0 MiB release binary (<= 21 MiB ceiling)
 
 Large external feature PRs carry long-term architectural and maintenance costs, so by default they are not merged directly one by one. Instead, they are labeled `queued-for-consolidation` and paused without requiring repeated rebases. When related proposals accumulate for an upcoming release, maintainers design them cohesively from the top-level architecture and absorb them together. Every incorporated issue, reproduction, prototype, or PR keeps contributor attribution via `Co-authored-by` trailers, linked issues and PRs, and release-notes credit.
 
@@ -48,7 +48,7 @@ We typically do not merge:
 - Untested non-trivial changes
 - Sweeping style-only or "readability" rewrites that do not fix behavior or performance
 - Unaligned giant refactors or multi-topic PR bundles
-- Changes that conflict with the ~10-14 MB single-binary footprint or fail-closed safety invariants
+- Changes that conflict with the ~13.5-17.0 MiB single-binary footprint (<= 21 MiB ceiling) or fail-closed safety invariants
 - Code or claims the submitter cannot explain or verify
 - Unsolicited badge-only edits or drive-by repo-wide formatting sweeps
 
@@ -135,7 +135,7 @@ Autonomous unreviewed agent PRs, untested PRs (whether human- or AI-written), or
 - Keep IPC messages and cross-surface action schemas backwards-compatible, or
   explicitly negotiate capabilities so older daemons do not silently ignore new
   fields.
-- Keep the default release build near 10-14 MB as a single binary across
+- Keep the default release build near 13.5-17.0 MiB (<= 21 MiB ceiling) as a single binary across
   macOS, Windows, and Linux. Record the release-size impact of new dependencies
   in the PR.
 

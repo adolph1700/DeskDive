@@ -1,5 +1,8 @@
 //! Line-delimited JSON-RPC. Only the transport writes to stdout.
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader};
@@ -7,21 +10,28 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::io::{self, AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::broadcast;
+use tokio::time::Instant;
 
 use crate::{
     control::{
-        self, Action, ControlError, ControlHandle, ControlStatus, Envelope, SessionState, Update,
+        self, Action, ActionBlock, BlockOutcome, ControlError, ControlHandle, ControlStatus,
+        Envelope, HoldSpec, SessionEvent, SessionState, StepRef, Update,
     },
     daemon::{DaemonIpc, GrantOwner},
-    desktop::{CaptureRequest, DesktopError, Rect},
+    desktop::{CaptureRequest, CoordinateSpace, DesktopError, ObservationRef, Rect},
     host::{
-        Assessment, Host, HostError, HostObservation, IpcHost, LocalHost, ObserveResult,
-        ObserveToken, PostAction, Rejection, ReviewId, SubmissionOutcome, SubmitOptions,
-        SubmitReply,
+        ActRequest, AnnotationRequest, Assessment, ClientId, ExternalAction, ExternalReply,
+        ExternalRequest, Host, HostCapabilities, HostError, HostObservation, HostOperations,
+        IpcHost, LocalHost, ObserveResult, ObserveToken, PostAction, Rejection, RequestId,
+        RequestState, ReviewId, SubmissionOutcome, SubmitOptions, SubmitReply,
     },
     overlay::OverlayShape,
     ui_copy::ERR_MCP_BLOCKED,
 };
+
+#[cfg(target_os = "macos")]
+mod forms;
 
 #[derive(Debug, Error)]
 pub enum McpError {
@@ -39,11 +49,11 @@ pub enum McpError {
 
 /// All desktop requests go through the owner. Stdout is reserved for JSON-RPC.
 pub async fn serve_stdio(host: &LocalHost) -> Result<(), McpError> {
-    serve_loop(host, BufReader::new(io::stdin()), io::stdout()).await
+    serve_standalone(host, BufReader::new(io::stdin()), io::stdout()).await
 }
 
 pub async fn serve_stdio_over_ipc(host: &IpcHost) -> Result<(), McpError> {
-    serve_loop(host, BufReader::new(io::stdin()), io::stdout()).await
+    serve_loop(host, BufReader::new(io::stdin()), io::stdout(), None).await
 }
 
 enum Packet {
@@ -52,6 +62,20 @@ enum Packet {
 }
 
 impl Packet {
+    fn hold(&self) -> bool {
+        self.calls("desktop_act")
+            && matches!(self, Self::Request(r) if r["params"]["arguments"]["action"].get("hold").is_some())
+    }
+
+    fn priority(&self) -> bool {
+        let Self::Request(r) = self else { return false };
+        let args = &r["params"]["arguments"];
+        self.calls("session_status") && args.get("get_result").is_some()
+            || self.calls("desktop_act")
+                && (args["action"].get("release").is_some()
+                    || args["action"].get("release_all").is_some())
+    }
+
     fn calls(&self, tool: &str) -> bool {
         matches!(self, Packet::Request(value)
             if value["method"] == "tools/call" && value["params"]["name"] == tool)
@@ -64,7 +88,17 @@ pub async fn serve_rw(
     reader: impl AsyncBufRead + Unpin,
     writer: impl AsyncWrite + Unpin,
 ) -> Result<(), McpError> {
-    serve_loop(&LocalHost::new(control), reader, writer).await
+    serve_loop(&LocalHost::new(control), reader, writer, None).await
+}
+
+/// Run the standalone stdio protocol on any pair of asynchronous streams,
+/// flushing pending replies and exiting once the session terminates.
+pub async fn serve_rw_standalone(
+    control: ControlHandle,
+    reader: impl AsyncBufRead + Unpin,
+    writer: impl AsyncWrite + Unpin,
+) -> Result<(), McpError> {
+    serve_standalone(&LocalHost::new(control), reader, writer).await
 }
 
 pub use serve_rw as serve_rw_attached;
@@ -74,44 +108,133 @@ pub async fn serve_rw_over_ipc(
     reader: impl AsyncBufRead + Unpin,
     writer: impl AsyncWrite + Unpin,
 ) -> Result<(), McpError> {
-    serve_loop(&IpcHost::new(ipc), reader, writer).await
+    serve_loop(&IpcHost::new(ipc), reader, writer, None).await
+}
+
+struct StopWatcher<'a> {
+    control: &'a ControlHandle,
+    events: broadcast::Receiver<SessionEvent>,
+    terminated: bool,
+    check_status: bool,
+}
+
+impl<'a> StopWatcher<'a> {
+    async fn new(control: &'a ControlHandle) -> Result<Self, McpError> {
+        let events = control.events().await?;
+        let terminated = control.status().await?.state == SessionState::Terminated;
+        Ok(Self {
+            control,
+            events,
+            terminated,
+            check_status: false,
+        })
+    }
+
+    async fn wait(&mut self) {
+        if self.terminated {
+            return;
+        }
+        loop {
+            if self.check_status {
+                match self.control.status().await {
+                    Ok(status) if status.state != SessionState::Terminated => {
+                        self.check_status = false;
+                    }
+                    Ok(_) | Err(_) => {
+                        self.terminated = true;
+                        return;
+                    }
+                }
+            }
+            match self.events.recv().await {
+                Ok(SessionEvent::State(SessionState::Terminated))
+                | Err(broadcast::error::RecvError::Closed) => {
+                    self.terminated = true;
+                    return;
+                }
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    self.check_status = true;
+                }
+            }
+        }
+    }
+}
+
+async fn serve_standalone(
+    host: &LocalHost,
+    reader: impl AsyncBufRead + Unpin,
+    writer: impl AsyncWrite + Unpin,
+) -> Result<(), McpError> {
+    let stop = StopWatcher::new(host.control()).await?;
+    serve_loop(host, reader, writer, Some(stop)).await
 }
 
 async fn serve_loop(
     host: &dyn Host,
+    reader: impl AsyncBufRead + Unpin,
+    writer: impl AsyncWrite + Unpin,
+    stop: Option<StopWatcher<'_>>,
+) -> Result<(), McpError> {
+    let dispatcher = Dispatcher::new(host);
+    let result = serve_client(&dispatcher, reader, writer, stop).await;
+    dispatcher.retire().await;
+    result
+}
+
+async fn serve_client(
+    dispatcher: &Dispatcher<'_>,
     mut reader: impl AsyncBufRead + Unpin,
     mut writer: impl AsyncWrite + Unpin,
+    mut stop: Option<StopWatcher<'_>>,
 ) -> Result<(), McpError> {
     let mut line = Vec::new();
-    let mut last_view = None;
     let mut queued = VecDeque::<Packet>::new();
     let mut eof = false;
     loop {
+        let terminated = stop.as_ref().is_some_and(|watch| watch.terminated);
         let packet = match queued.pop_front() {
             Some(packet) => packet,
-            None if eof => break,
+            None if eof || terminated => break,
             None => {
-                if reader.read_until(b'\n', &mut line).await? == 0 {
-                    break;
+                tokio::select! {
+                    biased;
+                    _ = async { stop.as_mut().unwrap().wait().await }, if stop.is_some() => break,
+                    read = reader.read_until(b'\n', &mut line) => {
+                        if read? == 0 {
+                            break;
+                        }
+                        decode(&mut line)
+                    }
                 }
-                decode(&mut line)
             }
         };
         // Keep ordinary requests and responses ordered. A stop must still reach
         // the owner while a slow action or capture is waiting on the same pipe.
-        let active = frame(host, packet, &mut last_view);
+        let hold = packet.hold();
+        let active = dispatcher.packet(packet);
         tokio::pin!(active);
         let response = loop {
+            let watching = stop.as_ref().is_some_and(|watch| !watch.terminated);
+            let stopped = stop.as_ref().is_some_and(|watch| watch.terminated);
             tokio::select! {
                 biased;
                 response = &mut active => break response,
-                read = reader.read_until(b'\n', &mut line), if !eof && queued.len() < 32 => {
+                // A pipelined lookup may already be buffered behind the Hold.
+                _ = std::future::ready(()), if hold && queued.iter().any(Packet::priority) => {
+                    let index = queued.iter().position(Packet::priority).unwrap();
+                    if let Some(reply) = dispatcher.packet(queued.remove(index).unwrap()).await {
+                        write_response(&mut writer, reply).await?;
+                    }
+                }
+                _ = async { stop.as_mut().unwrap().wait().await }, if watching => {}
+                read = reader.read_until(b'\n', &mut line), if !eof && !stopped && queued.len() < 32 => {
                     if read? == 0 { eof = true; continue; }
                     let mut next = decode(&mut line);
                     if next.calls("session_stop") {
-                        let status = host.status().await?;
+                        let status = dispatcher.host.status().await?;
                         if !matches!(status.state, SessionState::Paused | SessionState::Terminated | SessionState::Editing) {
-                            let Some(reply) = frame(host, next, &mut None).await else { continue; };
+                            let Some(reply) = dispatcher.packet(next).await else { continue; };
                             next = Packet::Response(reply);
                         }
                     }
@@ -120,12 +243,20 @@ async fn serve_loop(
             }
         };
         if let Some(response) = response {
-            let mut encoded = serde_json::to_vec(&response)?;
-            encoded.push(b'\n');
-            writer.write_all(&encoded).await?;
-            writer.flush().await?;
+            write_response(&mut writer, response).await?;
         }
     }
+    Ok(())
+}
+
+async fn write_response(
+    writer: &mut (impl AsyncWrite + Unpin),
+    response: Value,
+) -> Result<(), McpError> {
+    let mut encoded = serde_json::to_vec(&response)?;
+    encoded.push(b'\n');
+    writer.write_all(&encoded).await?;
+    writer.flush().await?;
     Ok(())
 }
 
@@ -144,66 +275,221 @@ fn error(code: i32, message: impl Into<String>) -> Value {
     json!({"code": code, "message": message.into()})
 }
 
-async fn frame(host: &dyn Host, packet: Packet, last: &mut Option<SentView>) -> Option<Value> {
-    let request = match packet {
-        Packet::Request(request) => request,
-        Packet::Response(response) => return Some(response),
-    };
-    let id = request.get("id");
-    let method = request.get("method").and_then(Value::as_str);
-    if request["jsonrpc"] != "2.0"
-        || method.is_none()
-        || id.is_some_and(|id| !id.is_string() && !id.is_i64() && !id.is_u64())
-    {
-        return Some(json!({"jsonrpc":"2.0","id":null,"error":error(-32600,"Invalid Request")}));
-    }
-    // Notifications carry no id. In particular, never run a fire-and-forget mutation.
-    let id = id?;
-    let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-    let response = match dispatch(host, method?, params, last).await {
-        Ok(result) => json!({"jsonrpc":"2.0", "id":id, "result":result}),
-        Err(error) => json!({"jsonrpc":"2.0", "id":id, "error":error}),
-    };
-    Some(response)
+/// One client, independent of JSON-RPC framing. Only the Owner can issue its
+/// registration. Priority calls never borrow a pending action's view state.
+pub struct Dispatcher<'a> {
+    host: &'a dyn Host,
+    session: Mutex<Option<Arc<ClientSession<'a>>>>,
 }
 
-async fn dispatch(
-    host: &dyn Host,
-    method: &str,
-    params: Value,
-    last: &mut Option<SentView>,
-) -> Result<Value, Value> {
-    if !params.is_object() {
-        return Err(error(-32602, "Invalid params"));
-    }
-    match method {
-        "initialize" => {
-            let version = params["protocolVersion"]
-                .as_str()
-                .filter(|v| matches!(*v, "2024-11-05" | "2025-03-26" | "2025-06-18"))
-                .unwrap_or("2025-11-25");
-            Ok(json!({
-                "protocolVersion":version,
-                "capabilities":{"tools":{"listChanged":false}},
-                "serverInfo":{"name":"deskdive","version":env!("CARGO_PKG_VERSION")}
-            }))
+// Keep in-flight replies attached to their original Session, even if another
+// call observes a reset while an image is being encoded.
+struct ClientSession<'a> {
+    id: String,
+    host: &'a dyn Host,
+    registration: tokio::sync::OnceCell<Option<HostCapabilities>>,
+    read_caps: Mutex<Option<(ClientId, HostOperations)>>,
+    last_activity: Mutex<Instant>,
+    views: Mutex<ClientViews>,
+}
+
+impl<'a> Dispatcher<'a> {
+    pub fn new(host: &'a dyn Host) -> Self {
+        Self {
+            host,
+            session: Mutex::default(),
         }
-        "ping" => Ok(json!({})),
-        "tools/call" => call(host, params, last).await,
-        "tools/list" => Ok(json!({"tools":tools()})),
-        _ => Err(error(-32601, "Method not found")),
+    }
+
+    async fn read(
+        &self,
+        renew_idle: bool,
+    ) -> Result<(ControlStatus, Arc<ClientSession<'a>>), Value> {
+        let status = self.host.status().await.map_err(host_error)?;
+        let mut session = self.session.lock().unwrap();
+        // Only a fresh read may replace an idle registration and its views.
+        // Mutations and result lookups stay attached to the original scope.
+        if session.as_ref().is_none_or(|s| {
+            s.id != status.session_id
+                || (renew_idle
+                    && matches!(s.registration.get(), Some(Some(_)))
+                    && s.last_activity.lock().unwrap().elapsed() >= control::REGISTRATION_TIMEOUT)
+        }) {
+            *session = Some(Arc::new(ClientSession {
+                id: status.session_id.clone(),
+                host: self.host,
+                registration: Default::default(),
+                read_caps: Default::default(),
+                last_activity: Mutex::new(Instant::now()),
+                views: Default::default(),
+            }));
+        }
+        Ok((status, session.as_ref().unwrap().clone()))
+    }
+
+    // A priority Release must not wait on another status round trip. Never
+    // re-register and retry a mutation when its original client has expired.
+    async fn current(&self) -> Result<Arc<ClientSession<'a>>, Value> {
+        let client = self.session.lock().unwrap().clone();
+        match client {
+            Some(client) => Ok(client),
+            None => Ok(self.read(false).await?.1),
+        }
+    }
+}
+
+impl ClientSession<'_> {
+    async fn capabilities(&self) -> Result<Option<&HostCapabilities>, HostError> {
+        let caps = self
+            .registration
+            .get_or_try_init(|| async {
+                let Some(host) = self.host.external() else {
+                    return Ok(None);
+                };
+                let sent = Instant::now();
+                match host.request(ExternalRequest::RegisterClient).await {
+                    Ok(ExternalReply::Registered(caps)) => {
+                        *self.last_activity.lock().unwrap() = sent;
+                        Ok(Some(caps))
+                    }
+                    Err(HostError::ProtocolMismatch(reason))
+                        if reason == crate::host::ipc::EXTERNAL_UNSUPPORTED =>
+                    {
+                        Ok(None)
+                    }
+                    Err(err) => Err(err),
+                    _ => Err(HostError::ProtocolMismatch("Expected registration".into())),
+                }
+            })
+            .await?;
+        Ok(caps.as_ref())
+    }
+
+    async fn read_capabilities(&self) -> Result<Option<(ClientId, HostOperations)>, HostError> {
+        if let Some(caps) = *self.read_caps.lock().unwrap() {
+            return Ok(Some(caps));
+        }
+        let caps = self
+            .status_capabilities()
+            .await?
+            .map(|c| (c.client_scope, c.operations));
+        *self.read_caps.lock().unwrap() = caps;
+        Ok(caps)
+    }
+
+    async fn status_capabilities(&self) -> Result<Option<HostCapabilities>, HostError> {
+        let Some(Some(original)) = self.registration.get() else {
+            return Ok(self.capabilities().await?.cloned());
+        };
+        // IPC v2 negotiates capabilities on registration only. Probe current
+        // policy without retiring the client that owns the Turn and results.
+        let host = self.host.external().unwrap();
+        let ExternalReply::Registered(mut current) =
+            host.request(ExternalRequest::RegisterClient).await?
+        else {
+            return Err(HostError::ProtocolMismatch("Expected registration".into()));
+        };
+        if current.client_scope != original.client_scope {
+            host.request(ExternalRequest::RetireClient {
+                client: current.client_scope,
+            })
+            .await?;
+            current.client_scope = original.client_scope;
+        }
+        Ok(Some(current))
+    }
+}
+
+impl Dispatcher<'_> {
+    pub async fn retire(self) {
+        if let Some(session) = self.session.into_inner().unwrap()
+            && let Some(Some(caps)) = session.registration.get()
+            && let Some(host) = self.host.external()
+        {
+            let _ = host
+                .request(ExternalRequest::RetireClient {
+                    client: caps.client_scope,
+                })
+                .await;
+        }
+    }
+
+    async fn packet(&self, packet: Packet) -> Option<Value> {
+        match packet {
+            Packet::Request(request) => self.dispatch(request).await,
+            Packet::Response(response) => Some(response),
+        }
+    }
+
+    pub async fn dispatch(&self, request: Value) -> Option<Value> {
+        let _req = crate::logging::next_req();
+        let id = request.get("id");
+        let method = request.get("method").and_then(Value::as_str);
+        if request["jsonrpc"] != "2.0"
+            || method.is_none()
+            || id.is_some_and(|id| !id.is_string() && !id.is_i64() && !id.is_u64())
+        {
+            return Some(
+                json!({"jsonrpc":"2.0","id":null,"error":error(-32600,"Invalid Request")}),
+            );
+        }
+        // Notifications carry no id. In particular, never run a fire-and-forget mutation.
+        let id = id?;
+        let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+        let response = match self.method(method?, params).await {
+            Ok(result) => json!({"jsonrpc":"2.0", "id":id, "result":result}),
+            Err(error) => json!({"jsonrpc":"2.0", "id":id, "error":error}),
+        };
+        Some(response)
+    }
+
+    async fn method(&self, method: &str, params: Value) -> Result<Value, Value> {
+        if !params.is_object() {
+            return Err(error(-32602, "Invalid params"));
+        }
+        match method {
+            "initialize" => {
+                let version = params["protocolVersion"]
+                    .as_str()
+                    .filter(|v| matches!(*v, "2024-11-05" | "2025-03-26" | "2025-06-18"))
+                    .unwrap_or("2025-11-25");
+                Ok(json!({
+                    "protocolVersion":version,
+                    "capabilities":{"tools":{"listChanged":false}},
+                    "serverInfo":{"name":"deskdive","version":env!("CARGO_PKG_VERSION")}
+                }))
+            }
+            "ping" => Ok(json!({})),
+            "tools/call" => self.call(params).await,
+            "tools/list" => Ok(json!({"tools":tools()})),
+            _ => Err(error(-32601, "Method not found")),
+        }
     }
 }
 
 fn tools() -> Value {
     let number = json!({"type":"integer","minimum":0});
     let text = json!({"type":"string"});
+    let id = json!({"type":"string","pattern":"^[0-9]+$"});
+    let source = json!({"type":"object","required":["surface_id","observation_id"],
+        "properties":{"surface_id":id,"observation_id":id}});
+    let coordinates = json!({"type":["string","object"],"properties":{"view_normalized":id},
+        "description":"source_normalized or {view_normalized: view_id}."});
+    let step = json!({"type":"object","required":["step"],"properties":{"step":{"type":"object",
+        "description":"Step from session_status get_result."}}});
+    let empty = json!({"type":"object","properties":{},"additionalProperties":false});
     let point = json!({
         "type":"object","required":["x","y"],
         "properties":{"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1}}
     });
-    let target = json!({"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,
-        "properties":{"point":point,"query":text}});
+    let mut target = json!({"type":"object","minProperties":1,"maxProperties":2,"additionalProperties":false,
+        "description":"Use one tagged point, query, or node; flat x and y are also accepted.",
+        "properties":{"point":point,"query":text,"node":{"type":"integer","minimum":0},
+            "x":point["properties"]["x"],"y":point["properties"]["y"]}});
+    if cfg!(target_os = "macos") {
+        target["properties"]["label"] = json!({"type":"string","minLength":1,"description":"Exact visible control label. Resolves locally on macOS."});
+        target["properties"]["within"] = json!({"type":"string","minLength":1,"description":"With label only: exact visible text in the same table row."});
+    }
     let positive = json!({"type":"integer","minimum":1});
     let rect = json!({"type":"object","required":["x","y","width","height"],
         "properties":{"x":{"type":"integer"},"y":{"type":"integer"},"width":positive,"height":positive}});
@@ -221,6 +507,7 @@ fn tools() -> Value {
     let shape = json!({"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
         "circle":circle,
         "box":box_shape,
+        "normalized_rect":{"type":"object","required":["top_left","bottom_right"],"properties":{"top_left":point,"bottom_right":point},"additionalProperties":false},
         "arrow":arrow,
         "label":label
     }});
@@ -236,58 +523,128 @@ fn tools() -> Value {
             "click":{"type":"object","required":["target","button","count"],"properties":{"target":target,"button":{"type":"string","enum":["left","right","middle"]},"count":{"type":"integer","minimum":1,"maximum":255}}},
             "move":{"type":"object","required":["target"],"properties":{"target":target}},
             "drag":{"type":"object","required":["from","to"],"properties":{"from":target,"to":target}},
-            "scroll":{"type":"object","required":["target","delta"],"properties":{"target":target,"delta":{"type":"integer"}}},
+            "scroll":{"type":"object","required":["target","delta"],"properties":{"target":target,"delta":{"type":"integer","minimum":-20,"maximum":20}}},
             "inspect":{"type":"object","properties":{"target":target}},
             "wait":{"type":"object","required":["secs","nanos"],"properties":{"secs":number,"nanos":number}},
+            "begin_turn":empty,
+            "finish":{"type":"object","required":["turn_id"],"properties":{"turn_id":id}},
+            "hold":{"type":"object","required":["inputs","duration_ms"],"properties":{
+                "duration_ms":positive,"inputs":{"type":"object","properties":{
+                    "keys":{"type":"object","required":["keys"],"properties":{"keys":{"type":"array","items":text,"minItems":1,"maxItems":2},"modifier":text}},
+                    "button":{"type":"object","required":["button","anchor"],"properties":{"button":text,"anchor":point}}
+                }}}},
+            "release":step,
+            "release_all":step,
             "circle":circle,
             "box":box_shape,
             "arrow":arrow,
             "label":label
         }
     });
+    let block = json!({"type":"array","minItems":1,"maxItems":ActionBlock::MAX_STEPS,
+    "items":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
+        "move":action["properties"]["move"],
+        "click":{"type":"object","required":["target"],"properties":action["properties"]["click"]["properties"]},
+        "drag":action["properties"]["drag"],
+        "type_text":{"type":"object","required":["text"],"properties":{"text":text}},
+        "press_key":{"type":"object","required":["chord"],"properties":{"chord":{"type":["string","array"],"items":text,"minItems":1}}},
+        "scroll":action["properties"]["scroll"],
+        "wait":{"type":"object","required":["ms"],"properties":{"ms":number}}
+    }}});
     let update = json!({"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,
-        "properties":{"ready":action,"semantic_action":{"type":"object","required":["intent","target","expected_effect"],
+        "properties":{"ready":action,"block":block,"semantic_action":{"type":"object","required":["intent","target","expected_effect"],
             "properties":{"intent":{"type":"string","description":"Use open_url, launch_app, focus_window or clipboard_paste for native operations."},"target":text,"expected_effect":text}}}});
-    let empty = json!({"type":"object","properties":{},"additionalProperties":false});
-    json!([
+    let returns = json!({"type":"boolean","default":false,"description":"Return a post-action observation for an applied point move, click, scroll, or guarded batch. Missing evidence does not undo input."});
+    let capture_size = json!({"type":"array","items":positive,"minItems":2,"maxItems":2});
+    let monitor = json!({"type":"string","minLength":1});
+    let output = json!({"type":"string","enum":["image","text"],"default":"image","description":"Use local OCR for visible wording, image for layout."});
+    let mut catalog = json!([
         {"name":"desktop_observe","description":"Capture a HUD-free JPEG. Optional roi crops virtual desktop pixels before max_size scaling. Keep using full source bounds for normalized desktop_act points.","inputSchema":{
             "type":"object","additionalProperties":false,"properties":{
                 "monitor_id":{"type":"string","minLength":1},
+                "include_image":{"type":"boolean","default":true},
+                "source":source,
                 "max_size":{"type":"array","items":positive,"minItems":2,"maxItems":2},
                 "roi":rect,
                 "since_observation_id":{"type":"integer","minimum":0,"description":"Pass the latest observation ID from this connection to omit unchanged images."}
             }}},
-        {"name":"desktop_act","description":"Submit one action or update with the observed envelope. Guide blocks desktop input. DryRun returns a plan. StepConfirm and destructive actions require local confirmation. Pass observe:true to return a post-action frame when the action applies; omitted capture options keep the last valid viewport on this connection (monitor, crop, max_size). An explicit different monitor clears the old crop. A failed capture returns the applied receipt with observation unavailable; observe again, never retry the action.","inputSchema":{
+        {"name":"desktop_act","description":"Submit one action, guarded sequence of known steps, or update with the observed envelope. Uncertainty or local review stops a sequence; never replay an applied prefix. Guide blocks input and DryRun returns a plan.","inputSchema":{
             "type":"object","properties":{
-                "envelope":envelope,"action":action,"update":update,
+                "envelope":envelope,"action":action,"update":update,"coordinates":coordinates,"steps":block,
+                "request_id":{"type":"string","pattern":"^[0-9]+$","description":"Increasing ID for correlated actions, required for turn and hold controls."},
                 "post_action":{"type":"string","enum":["automatic","client_managed"],"default":"automatic","description":"For point moves, clicks and scrolls, client_managed skips optional verification. Local review and progress checks still apply."},
-                "return_observation":{"type":"boolean","default":false,"description":"Return a fresh JPEG after applying a point move, click or scroll. A missing image does not undo the action."},
-                "observe":{"type":"boolean","default":false,"description":"Return a fresh JPEG with its viewport and action receipt. Use without return_observation."},
-                "max_size":{"type":"array","items":positive,"minItems":2,"maxItems":2},
-                "monitor_id":{"type":"string","minLength":1}
+                "return_observation":returns,"max_size":capture_size,"monitor_id":monitor
             },"additionalProperties":false}},
         {"name":"overlay_annotate","description":"Append shapes on the captured desktop, including in Guide. An empty list clears the canvas. Unavailable during review.","inputSchema":{
-            "type":"object","properties":{"envelope":envelope,"base_revision":number,"shapes":{"type":"array","items":shape}},"required":["shapes"],"additionalProperties":false}},
-        {"name":"session_status","description":"Read the current session state and revision counters.","inputSchema":empty},
+            "type":"object","properties":{"envelope":envelope,"base_revision":number,"request_id":id,"shapes":{"type":"array","items":shape}},"required":["shapes"],"additionalProperties":false}},
+        {"name":"session_status","description":"Read session state, look up a result, or take a HUD command addressed to this client.","inputSchema":{
+            "type":"object","properties":{
+                "get_result":id,
+                "take_command":{"type":"boolean","const":true,"description":"Consume one command. Supply request_id and omit get_result."},
+                "request_id":{"type":"string","pattern":"^[0-9]+$","description":"Increasing request ID for take_command, shared with correlated actions."}
+            },"additionalProperties":false}},
         {"name":"session_resume","description":"Check whether local control has resumed. This read-only check cannot clear a pause, stop, edit or pending review.","inputSchema":empty},
         {"name":"session_stop","description":"Stop automation, release held input and flush audio.","inputSchema":empty}
-    ])
+    ]);
+    let items = catalog.as_array_mut().expect("tool catalog array");
+    let mut batch_properties = json!({
+        "envelope":envelope,"steps":block,"return_observation":returns,"max_size":capture_size,"monitor_id":monitor
+    });
+    if cfg!(target_os = "macos") {
+        items[0]["inputSchema"]["properties"]["output"] = output.clone();
+        items[1]["inputSchema"]["properties"]["output"] = output.clone();
+        batch_properties["output"] = output;
+    }
+    items.push(json!({
+        "name":"desktop_act_batch",
+        "description":"Run a short sequence of already-known input steps when action blocks are locally enabled. Each step uses normal admission and review. Use return_observation:true for a fresh view. Never replay the applied prefix.",
+        "inputSchema":{"type":"object","required":["steps"],"additionalProperties":false,"properties":batch_properties}
+    }));
+    #[cfg(target_os = "macos")]
+    items.extend(forms::tools(&batch_properties, &target));
+    catalog
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Act {
     envelope: Option<Envelope>,
-    action: Option<Action>,
+    action: Option<McpAction>,
     update: Option<Update>,
+    steps: Option<ActionBlock>,
+    request_id: Option<RequestId>,
+    #[serde(default)]
+    coordinates: CoordinateSpace,
     #[serde(default)]
     post_action: PostAction,
     #[serde(default)]
     return_observation: bool,
-    #[serde(default)]
-    observe: bool,
-    max_size: Option<(u32, u32)>,
     monitor_id: Option<String>,
+    max_size: Option<(u32, u32)>,
+    output: Option<ObservationOutput>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum McpAction {
+    Legacy(Action),
+    Scoped(ScopedAction),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum ScopedAction {
+    BeginTurn {},
+    Finish {
+        #[serde(with = "crate::decimal")]
+        turn_id: u64,
+    },
+    Hold(HoldSpec),
+    // Owner admits a single held group. Both forms require its exact step.
+    #[serde(alias = "release_all")]
+    Release {
+        step: StepRef,
+    },
 }
 
 #[derive(Deserialize)]
@@ -295,20 +652,43 @@ struct Act {
 struct Annotate {
     envelope: Option<Envelope>,
     base_revision: Option<u64>,
-    shapes: Vec<OverlayShape>,
+    request_id: Option<RequestId>,
+    shapes: Vec<AnnotationShape>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum AnnotationShape {
+    Absolute(OverlayShape),
+    Rectangle {
+        normalized_rect: crate::overlay::NormalizedRect,
+    },
 }
 
 fn params<T: DeserializeOwned>(value: Value) -> Result<T, Value> {
     serde_json::from_value(value).map_err(|err| error(-32602, err.to_string()))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Observe {
+    include_image: Option<bool>,
+    source: Option<ObservationRef>,
     monitor_id: Option<String>,
     max_size: Option<(u32, u32)>,
     roi: Option<Rect>,
     since_observation_id: Option<u64>,
+    #[serde(default)]
+    output: ObservationOutput,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ObservationOutput {
+    #[default]
+    Image,
+    #[cfg(target_os = "macos")]
+    Text,
 }
 
 fn capture_params(args: Value) -> Result<Observe, Value> {
@@ -323,6 +703,19 @@ fn capture_params(args: Value) -> Result<Observe, Value> {
         ));
     }
     let request: Observe = params(args)?;
+    if request.include_image == Some(false) && request.output != ObservationOutput::Image {
+        return Err(error(-32602, "OCR requires a pixel observation"));
+    }
+    if request.source.is_some()
+        && (request.roi.is_none()
+            || request.monitor_id.is_some()
+            || request.since_observation_id.is_some())
+    {
+        return Err(error(
+            -32602,
+            "A source crop requires only roi and optional max_size",
+        ));
+    }
     if request
         .monitor_id
         .as_ref()
@@ -393,275 +786,806 @@ fn envelope(status: &ControlStatus) -> Envelope {
     }
 }
 
-async fn call(
-    host: &dyn Host,
-    request: Value,
-    last: &mut Option<SentView>,
-) -> Result<Value, Value> {
-    let name = request["name"]
-        .as_str()
-        .ok_or_else(|| error(-32602, "Expected a tool name"))?;
-    let args = request
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    if !args.is_object() {
-        return Err(error(-32602, "Expected an arguments object"));
-    }
-    match name {
-        "session_status" | "session_stop" | "session_resume" => {
-            if args != json!({}) {
-                return Err(error(-32602, "This tool takes no arguments"));
-            }
-            if name == "session_stop" {
-                host.stop().await.map_err(host_error)?;
-            }
-            let status = host.status().await.map_err(host_error)?;
-            // Never send a local Resume command. A physical stop can arrive
-            // even between reading the state and queuing such a command.
-            if name == "session_resume" && control::blocked(status.state) {
-                return Err(blocked(status.state));
-            }
-            return Ok(tool_result(json!(status), false));
+impl Dispatcher<'_> {
+    async fn call(&self, request: Value) -> Result<Value, Value> {
+        let name = request["name"]
+            .as_str()
+            .ok_or_else(|| error(-32602, "Expected a tool name"))?;
+        let args = request
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        if !args.is_object() {
+            return Err(error(-32602, "Expected an arguments object"));
         }
-        "desktop_observe" | "desktop_act" | "overlay_annotate" => {}
-        _ => return Err(error(-32602, "Unknown tool")),
+        match name {
+            "session_status" if args.get("get_result").is_some() => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Lookup {
+                    get_result: RequestId,
+                }
+                let request_id = params::<Lookup>(args)?.get_result;
+                let (_, session) = self.read(false).await?;
+                let client = session.client().await?;
+                session
+                    .result(
+                        ExternalRequest::GetResult { client, request_id },
+                        request_id,
+                        false,
+                    )
+                    .await
+            }
+            "session_status" if args.get("take_command").is_some() => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Take {
+                    take_command: bool,
+                    request_id: RequestId,
+                }
+                let Take {
+                    take_command,
+                    request_id,
+                } = params(args)?;
+                if !take_command {
+                    return Err(error(-32602, "Expected take_command=true"));
+                }
+                let session = self.current().await?;
+                let client = session.client().await?;
+                session
+                    .result(
+                        ExternalRequest::TakeCommand { client, request_id },
+                        request_id,
+                        false,
+                    )
+                    .await
+            }
+            "session_status" | "session_stop" | "session_resume" => {
+                if args != json!({}) {
+                    return Err(error(-32602, "This tool takes no arguments"));
+                }
+                if name == "session_stop" {
+                    self.host.stop().await.map_err(host_error)?;
+                }
+                let (status, session) = self.read(name == "session_status").await?;
+                // A remote read never clears a physical pause.
+                if name == "session_resume" && control::blocked(status.state) {
+                    return Err(blocked(status.state));
+                }
+                let mut data = json!(status);
+                if name == "session_status"
+                    && let Some(caps) = session.status_capabilities().await.map_err(host_error)?
+                {
+                    // A blocked Owner cannot negotiate crop or semantic access.
+                    // Keep its client identity, but probe again on the first resumed read.
+                    *session.read_caps.lock().unwrap() = (!control::blocked(status.state))
+                        .then_some((caps.client_scope, caps.operations));
+                    data["host_capabilities"] = json!(caps);
+                }
+                Ok(tool_result(data, false))
+            }
+            "desktop_observe" => self.observe(capture_params(args)?).await,
+            "desktop_act" | "desktop_act_batch" => {
+                if ["monitor_id", "max_size", "output", "steps"]
+                    .iter()
+                    .any(|key| args.get(key).is_some_and(Value::is_null))
+                {
+                    return Err(error(
+                        -32602,
+                        "Omit unused action options instead of passing null",
+                    ));
+                }
+                let act: Act = params(args)?;
+                if name == "desktop_act_batch"
+                    && (act.steps.is_none()
+                        || act.request_id.is_some()
+                        || act.coordinates != CoordinateSpace::SourceNormalized)
+                {
+                    return Err(error(-32602, "Batch requires steps in source coordinates"));
+                }
+                self.act(act).await
+            }
+            #[cfg(target_os = "macos")]
+            "desktop_form" | "desktop_workflow" | "desktop_inspect_views" => {
+                forms::call(self, name, args).await
+            }
+            "overlay_annotate" => self.annotate(params(args)?).await,
+            _ => Err(error(-32602, "Unknown tool")),
+        }
+    }
+}
+
+impl ClientSession<'_> {
+    async fn client(&self) -> Result<ClientId, Value> {
+        self.capabilities()
+            .await
+            .map_err(host_error)?
+            .map(|caps| caps.client_scope)
+            .ok_or_else(|| {
+                host_error(HostError::Unavailable(
+                    "External operations unsupported".into(),
+                ))
+            })
     }
 
-    let status = host.status().await.map_err(host_error)?;
-    if control::blocked(status.state) {
-        return Err(blocked(status.state));
-    }
-    let implicit = || {
-        let mut header = envelope(&status);
-        if let Some(view) = last.as_ref() {
-            header.observation_id = Some(view.id);
+    async fn external(&self, request: ExternalRequest) -> Result<ExternalReply, Value> {
+        let host = self
+            .host
+            .external()
+            .ok_or_else(|| error(-32000, "External operations unsupported"))?;
+        let read = matches!(
+            request,
+            ExternalRequest::Observe { .. } | ExternalRequest::Crop { .. }
+        );
+        let sent = Instant::now();
+        let reply = host.request(request).await;
+        // Owner renews at observation access, before capture, crop or traversal can fail.
+        let renewed = match &reply {
+            Ok(_) => true,
+            Err(
+                HostError::Io(_)
+                | HostError::ProtocolMismatch(_)
+                | HostError::Blocked(_)
+                | HostError::Control(ControlError::Blocked(_) | ControlError::Unavailable),
+            ) => false,
+            Err(_) => read,
+        };
+        if renewed {
+            // An expired registration also returns ResultUnavailable on lookup.
+            let mut last = self.last_activity.lock().unwrap();
+            if sent.duration_since(*last) < control::REGISTRATION_TIMEOUT {
+                *last = (*last).max(sent);
+            }
         }
-        header
-    };
-    let (header, update, options, observe_after) = match name {
-        "desktop_observe" => {
-            let request = capture_params(args)?;
+        reply.map_err(host_error)
+    }
+}
+
+impl Dispatcher<'_> {
+    async fn status(&self) -> Result<(ControlStatus, Arc<ClientSession<'_>>), Value> {
+        let (status, session) = self.read(false).await?;
+        if control::blocked(status.state) {
+            return Err(blocked(status.state));
+        }
+        Ok((status, session))
+    }
+
+    async fn observe(&self, request: Observe) -> Result<Value, Value> {
+        let include_image = request.include_image.unwrap_or(true);
+        let operation = ExternalRequest::Observe {
+            client: ClientId(uuid::Uuid::nil()),
+            include_image,
+            monitor_id: request.monitor_id.clone(),
+            roi: request.roi,
+            max_size: request.max_size,
+            since_observation_id: request.since_observation_id,
+        };
+        // Selectors are independent of registration. Reject before any host I/O.
+        operation.validate_selectors().map_err(host_error)?;
+        // A legacy daemon cannot negotiate external operations in any Session.
+        if !include_image
+            && self
+                .session
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|s| matches!(s.registration.get(), Some(None)))
+        {
+            return Err(host_error(HostError::Unavailable(
+                "semantic_only unavailable".into(),
+            )));
+        }
+        let (status, session) = self.read(true).await?;
+        self.observe_on(request, &status, &session, false).await
+    }
+
+    async fn observe_on(
+        &self,
+        mut request: Observe,
+        status: &ControlStatus,
+        session: &ClientSession<'_>,
+        fenced: bool,
+    ) -> Result<Value, Value> {
+        if control::blocked(status.state) {
+            return Err(blocked(status.state));
+        }
+        let include_image = request.include_image.unwrap_or(true);
+        if request.since_observation_id.is_some()
+            && !session
+                .views
+                .lock()
+                .unwrap()
+                .last
+                .as_ref()
+                .is_some_and(|view| {
+                    Some(view.id) == request.since_observation_id
+                        && view.scope.output == request.output
+                })
+        {
+            request.since_observation_id = None;
+        }
+        let observe = |client| ExternalRequest::Observe {
+            client,
+            include_image,
+            monitor_id: request.monitor_id.clone(),
+            roi: request.roi,
+            max_size: request.max_size,
+            since_observation_id: request.since_observation_id,
+        };
+        let caps = session.read_capabilities().await.map_err(host_error)?;
+        if !include_image {
+            let (client, _) = caps.filter(|(_, ops)| ops.semantic_only).ok_or_else(|| {
+                host_error(HostError::Unavailable("semantic_only unavailable".into()))
+            })?;
+            return match session.external(observe(client)).await? {
+                ExternalReply::Semantic(snapshot) => {
+                    Ok(tool_result(json!({"semantic":snapshot}), false))
+                }
+                _ => Err(error(-32000, "Expected a semantic snapshot")),
+            };
+        }
+
+        let (result, viewport) = if let Some((client, ops)) = caps {
+            let operation = if let (Some(source), Some(roi)) = (request.source, request.roi) {
+                if !ops.crop {
+                    return Err(error(-32000, "Crop unavailable"));
+                }
+                ExternalRequest::Crop {
+                    client,
+                    source,
+                    roi,
+                    max_size: request.max_size,
+                }
+            } else {
+                observe(client)
+            };
+            let ExternalReply::Image { result, viewport } = session.external(operation).await?
+            else {
+                return Err(error(-32000, "Expected a desktop image"));
+            };
+            (result, Some(viewport))
+        } else {
+            if request.source.is_some() {
+                return Err(error(-32000, "Crop unavailable"));
+            }
             let capture = CaptureRequest {
                 monitor_id: request.monitor_id.clone(),
                 max_size: request.max_size,
             };
-            let since = last
+            let since = session
+                .views
+                .lock()
+                .unwrap()
+                .last
                 .as_ref()
                 .filter(|view| {
                     request.since_observation_id == Some(view.id)
                         && status.observation_id == Some(view.id)
                 })
                 .and_then(|view| view.token.clone());
-            let mut header = envelope(&status);
-            return match host
-                .observe_since(capture, request.roi, since)
-                .await
-                .map_err(host_error)?
-            {
-                ObserveResult::Full(obs) => {
-                    screenshot_encoded(header, obs, request, last, None).await
-                }
-                ObserveResult::Unchanged { observation_id, .. } => {
-                    let view = last
-                        .as_mut()
-                        .ok_or_else(|| error(-32603, "Missing comparison token"))?;
-                    view.id = observation_id;
-                    header.observation_id = Some(observation_id);
-                    Ok(tool_result(
-                        json!({"status":"unchanged","observation_id":observation_id,"envelope":header}),
-                        false,
-                    ))
-                }
-            };
-        }
-        "desktop_act" => {
-            // Match desktop_observe: explicit null must not silently widen
-            // the requested capture to the default display/size.
-            if ["monitor_id", "max_size"]
-                .iter()
-                .any(|key| args.get(*key).is_some_and(Value::is_null))
-            {
-                return Err(error(
-                    -32602,
-                    "Omit unused capture options instead of passing null",
-                ));
-            }
-            let act: Act = params(args)?;
-            if act.observe && act.return_observation {
-                return Err(error(-32602, "Choose observe or return_observation"));
-            }
-            if act.return_observation && last.as_ref().is_some_and(|view| view.roi.is_some()) {
-                return Err(error(
-                    -32602,
-                    "After a crop, omit return_observation and use desktop_observe with roi.",
-                ));
-            }
-            if act
-                .monitor_id
-                .as_ref()
-                .is_some_and(|id| id.trim().is_empty())
-                || matches!(act.max_size, Some((0, _) | (_, 0)))
-            {
-                return Err(error(-32602, "Invalid capture region or size"));
-            }
-            let update = match (act.action, act.update) {
-                (Some(action), None) => Update::Ready(action),
-                (
-                    None,
-                    Some(
-                        update @ (Update::Ready(_)
-                        | Update::SemanticAction { .. }
-                        | Update::Block(_)),
-                    ),
-                ) => update,
-                _ => return Err(error(-32602, "Provide one action or semantic update")),
-            };
-            let options = SubmitOptions {
-                post_action: act.post_action,
-                return_observation: act.return_observation,
-            };
-            let header = act.envelope.unwrap_or_else(implicit);
-            // Unlike an independent observe, an inline follow-up should not
-            // silently expand the viewport the client used for the action.
-            let scope = last.as_ref().filter(|view| {
-                header.observation_id == Some(view.id) && status.observation_id == Some(view.id)
-            });
-            let roi = scope.and_then(|view| {
-                if act.monitor_id.is_none() || act.monitor_id == view.monitor_id {
-                    view.roi
-                } else {
-                    None
-                }
-            });
-            let obs = act.observe.then_some(Observe {
-                monitor_id: act
-                    .monitor_id
-                    .or_else(|| scope.and_then(|v| v.monitor_id.clone())),
-                max_size: act.max_size.or_else(|| scope.and_then(|v| v.max_size)),
-                roi,
-                since_observation_id: None,
-            });
-            (header, update, options, obs)
-        }
-        _ => {
-            let annotation: Annotate = params(args)?;
-            let header = annotation.envelope.unwrap_or_else(implicit);
-            let base_revision = annotation.base_revision.unwrap_or(header.scene_revision);
             (
-                header,
-                Update::SceneDelta {
-                    base_revision,
-                    changes: annotation.shapes,
-                },
-                SubmitOptions::default(),
+                self.host
+                    .observe_since(capture, request.roi, since)
+                    .await
+                    .map_err(host_error)?,
                 None,
             )
+        };
+        let mut header = envelope(status);
+        match result {
+            ObserveResult::Full(mut obs) => {
+                let id = obs.observation_id;
+                let bounds = obs.bounds;
+                let cropped = request.roi.is_some_and(|roi| roi != obs.bounds);
+                let token = obs.take_observe_token();
+                let monitor_id = token
+                    .as_ref()
+                    .and_then(|t| t.monitor_id.clone())
+                    .or(request.monitor_id.clone());
+                #[cfg(target_os = "macos")]
+                let active_window = obs.active_window.clone();
+                let (mut meta, encoded) = encode_output(obs, request.output).await?;
+                if fenced {
+                    let after = self.host.status().await.map_err(host_error)?;
+                    if !same_action_context(status, &after)
+                        || after.scene_revision != status.scene_revision
+                        || after.next_seq != status.next_seq
+                        || after.observation_id != Some(id)
+                    {
+                        return Err(error(
+                            -32000,
+                            "Session or observation changed during capture",
+                        ));
+                    }
+                }
+                header.observation_id = Some(id);
+                meta["monitor_id"] = json!(monitor_id);
+                meta["max_size"] = json!(request.max_size);
+                meta["roi"] = json!(request.roi);
+                meta["envelope"] = json!(header);
+                if let Some(viewport) = &viewport {
+                    meta["viewport"] = json!(viewport);
+                }
+                session.views.lock().unwrap().last = Some(SentView {
+                    bounds,
+                    id,
+                    token,
+                    source: viewport.map(|v| v.source),
+                    cropped,
+                    scope: Observe {
+                        monitor_id,
+                        roi: request.roi,
+                        max_size: request.max_size,
+                        output: request.output,
+                        ..Observe::default()
+                    },
+                    #[cfg(target_os = "macos")]
+                    active_window,
+                });
+                Ok(encoded.result(meta))
+            }
+            ObserveResult::Unchanged { observation_id, .. } => {
+                let mut views = session.views.lock().unwrap();
+                let view = views
+                    .last
+                    .as_mut()
+                    .filter(|v| Some(v.id) == request.since_observation_id)
+                    .ok_or_else(|| error(-32603, "Missing comparison token"))?;
+                view.id = observation_id;
+                header.observation_id = Some(observation_id);
+                let mut meta =
+                    json!({"status":"unchanged","observation_id":observation_id,"envelope":header});
+                if let Some(viewport) = viewport {
+                    meta["viewport"] = json!(viewport);
+                    view.source = Some(viewport.source);
+                }
+                Ok(tool_result(meta, false))
+            }
         }
-    };
-    control::ControlValidation::update(&update).map_err(control_error)?;
-    let reply = host
-        .submit_with_options(Some(GrantOwner::Mcp), header, update, options)
-        .await
-        .map_err(host_error)?;
-    let applied = matches!(reply.outcome, SubmissionOutcome::Applied { .. });
-    let result = submission_result(reply, options.return_observation, last).await?;
-    if let Some(obs_req) = observe_after
-        && applied
-    {
-        return attach_observation(host, &status, result, obs_req, last).await;
     }
-    Ok(result)
 }
 
-async fn attach_observation(
-    host: &dyn Host,
-    before: &ControlStatus,
-    action_reply: Value,
-    request: Observe,
-    last: &mut Option<SentView>,
-) -> Result<Value, Value> {
-    // SubmissionOutcome::Applied is irreversible. A failed read must not
-    // be mistaken for a failed action (and retried by the client).
-    let mut receipt = action_reply["structuredContent"].clone();
-    let attempt = async {
-        let status = host.status().await.map_err(host_error)?;
-        if control::blocked(status.state) {
-            return Err(blocked(status.state));
+impl ClientSession<'_> {
+    fn implicit(&self, status: &ControlStatus) -> Envelope {
+        let mut header = envelope(status);
+        if let Some(view) = self.views.lock().unwrap().last.as_ref() {
+            header.observation_id = Some(view.id);
         }
-        // The submission increments the server's sequence once. Do not
-        // associate a different session or intervening command with its receipt.
-        if status.session_id != before.session_id
-            || status.generation_id != before.generation_id
-            || status.execution_epoch != before.execution_epoch
-            || Some(status.next_seq) != before.next_seq.checked_add(1)
-            || status.grant_owner.is_some()
+        header
+    }
+
+    fn source(
+        &self,
+        id: RequestId,
+        header: Option<&Envelope>,
+        status: &ControlStatus,
+    ) -> Result<ObservationRef, Value> {
+        if header.is_some_and(|h| {
+            h.session_id != status.session_id
+                || h.generation_id != status.generation_id
+                || h.scene_revision != status.scene_revision
+        }) {
+            return Err(error(-32602, "stale_context"));
+        }
+        let explicit = header.and_then(|h| h.observation_id);
+        let mut views = self.views.lock().unwrap();
+        // Resolve an omitted source once. Owner still compares the complete
+        // canonical mutation and alone decides whether this is a replay.
+        let prior = views.sources.iter().find(|(key, _)| *key == id);
+        if let Some((_, source)) = prior
+            && explicit.is_none_or(|n| n == source.observation_id.get())
+        {
+            return Ok(*source);
+        }
+        let source = views
+            .last
+            .as_ref()
+            .filter(|view| explicit.is_none_or(|n| n == view.id))
+            .and_then(|view| view.source)
+            .ok_or_else(|| error(-32602, "Observe before a scoped action"))?;
+        if prior.is_none() {
+            if views.sources.len() == crate::host::MAX_REQUEST_RECORDS {
+                views.sources.pop_front();
+            }
+            views.sources.push_back((id, source));
+        }
+        Ok(source)
+    }
+}
+
+impl Dispatcher<'_> {
+    async fn act(&self, act: Act) -> Result<Value, Value> {
+        let has_capture_options =
+            act.monitor_id.is_some() || act.max_size.is_some() || act.output.is_some();
+        if has_capture_options && (!act.return_observation || act.request_id.is_some()) {
+            return Err(error(
+                -32602,
+                "Capture options require an uncorrelated action and return_observation:true",
+            ));
+        }
+        if act
+            .monitor_id
+            .as_ref()
+            .is_some_and(|id| id.trim().is_empty())
+            || matches!(act.max_size, Some((0, _) | (_, 0)))
+        {
+            return Err(error(-32602, "Invalid capture scope or size"));
+        }
+        let update = match (act.update, act.steps) {
+            (update, None) => update,
+            (None, Some(block)) => Some(Update::Block(block)),
+            _ => {
+                return Err(error(
+                    -32602,
+                    "Provide one action, update, or sequence of steps",
+                ));
+            }
+        };
+        let batch = matches!(update, Some(Update::Block(_)));
+        let options = SubmitOptions {
+            post_action: act.post_action,
+            return_observation: act.return_observation && !batch,
+        };
+        if batch && act.return_observation && act.request_id.is_some() {
+            return Err(error(
+                -32602,
+                "Inline batch observations require an uncorrelated action",
+            ));
+        }
+        let action = match (act.action, update) {
+            (Some(McpAction::Legacy(action)), None) => {
+                ExternalAction::Update(Update::Ready(action))
+            }
+            (
+                None,
+                Some(
+                    update @ (Update::Ready(_) | Update::SemanticAction { .. } | Update::Block(_)),
+                ),
+            ) => ExternalAction::Update(update),
+            (Some(McpAction::Scoped(command)), None)
+                if options == SubmitOptions::default() && !has_capture_options =>
+            {
+                if let ScopedAction::Hold(hold) = command {
+                    ExternalAction::Hold(hold)
+                } else {
+                    if act.envelope.is_some()
+                        || act.coordinates != CoordinateSpace::SourceNormalized
+                    {
+                        return Err(error(-32602, "Unexpected action coordinates or envelope"));
+                    }
+                    let request_id = act
+                        .request_id
+                        .ok_or_else(|| error(-32602, "Missing request_id"))?;
+                    let session = self.current().await?;
+                    let client = session.client().await?;
+                    let request = match command {
+                        ScopedAction::BeginTurn {} => {
+                            ExternalRequest::BeginTurn { client, request_id }
+                        }
+                        ScopedAction::Finish { turn_id } => ExternalRequest::Finish {
+                            client,
+                            request_id,
+                            turn_id,
+                        },
+                        ScopedAction::Release { step } => ExternalRequest::Release {
+                            client,
+                            request_id,
+                            step,
+                        },
+                        ScopedAction::Hold(_) => unreachable!(),
+                    };
+                    return session.result(request, request_id, false).await;
+                }
+            }
+            _ => return Err(error(-32602, "Provide one action or semantic update")),
+        };
+        if let ExternalAction::Update(update) = &action {
+            control::ControlValidation::update(update).map_err(control_error)?;
+            options
+                .validate(Some(GrantOwner::Mcp), update)
+                .map_err(host_error)?;
+        }
+        let (status, session) = self.status().await?;
+        if act.return_observation
+            && !batch
+            && !has_capture_options
+            && session
+                .views
+                .lock()
+                .unwrap()
+                .last
+                .as_ref()
+                .is_some_and(|v| v.cropped)
+        {
+            return Err(error(
+                -32602,
+                "After a crop, omit return_observation and use desktop_observe with roi.",
+            ));
+        }
+        if let Some(request_id) = act.request_id {
+            let observation = session.source(request_id, act.envelope.as_ref(), &status)?;
+            let client = session.client().await?;
+            let action = ActRequest {
+                observation,
+                coordinates: act.coordinates,
+                action,
+                options,
+            };
+            return session
+                .result(
+                    ExternalRequest::Act {
+                        client,
+                        request_id,
+                        action,
+                    },
+                    request_id,
+                    options.return_observation,
+                )
+                .await;
+        }
+        let ExternalAction::Update(update) = action else {
+            return Err(error(-32602, "Missing request_id"));
+        };
+        if act.coordinates != CoordinateSpace::SourceNormalized {
+            return Err(error(-32602, "View coordinates require request_id"));
+        }
+        let header = act.envelope.unwrap_or_else(|| session.implicit(&status));
+        let inline = if act.return_observation && (batch || has_capture_options) {
+            Some(session.inline_viewport(
+                &status,
+                &header,
+                act.monitor_id,
+                act.max_size,
+                act.output,
+            )?)
+        } else {
+            None
+        };
+        let reply = self
+            .host
+            .submit_with_options(
+                Some(GrantOwner::Mcp),
+                header,
+                update,
+                SubmitOptions {
+                    return_observation: options.return_observation && inline.is_none(),
+                    ..options
+                },
+            )
+            .await
+            .map_err(host_error)?;
+        let Some(request) = inline else {
+            return submission_result(reply, options.return_observation, &session.views).await;
+        };
+        let applied = matches!(
+            reply.outcome,
+            SubmissionOutcome::Applied { .. }
+                | SubmissionOutcome::Block(BlockOutcome::Completed { .. })
+                | SubmissionOutcome::Block(BlockOutcome::Aborted {
+                    completed_steps: 1..,
+                    ..
+                })
+        );
+        let partial = matches!(
+            reply.outcome,
+            SubmissionOutcome::Block(BlockOutcome::Aborted { .. })
+        );
+        let mut result = submission_result(reply, false, &session.views).await?;
+        if applied {
+            let mut receipt = result["structuredContent"].take();
+            if partial {
+                receipt["next"] = json!("replan_from_observation");
+            }
+            let result = self
+                .capture_after_action(&status, &session, request)
+                .await
+                .and_then(|(observation, _)| {
+                    let meta = observation_metadata(&observation)?;
+                    Ok((observation, meta))
+                });
+            return Ok(match result {
+                Ok((mut observation, meta)) => {
+                    receipt["observation"] = meta;
+                    if observation.get("structuredContent").is_some() {
+                        tool_result(receipt, false)
+                    } else {
+                        observation["content"][0]["text"] = json!(receipt.to_string());
+                        observation
+                    }
+                }
+                Err(err) => {
+                    receipt["observation_error"] = err;
+                    receipt["retryable"] = json!(false);
+                    tool_result(receipt, false)
+                }
+            });
+        }
+        Ok(result)
+    }
+
+    async fn capture_after_action(
+        &self,
+        before: &ControlStatus,
+        session: &ClientSession<'_>,
+        request: Observe,
+    ) -> Result<(Value, ControlStatus), Value> {
+        let after = self.host.status().await.map_err(host_error)?;
+        if !same_action_context(before, &after)
+            || Some(after.next_seq) != before.next_seq.checked_add(1)
         {
             return Err(error(-32000, "Session or command changed after action"));
         }
-        let capture = CaptureRequest {
-            monitor_id: request.monitor_id.clone(),
-            max_size: request.max_size,
+        let view = self.observe_on(request, &after, session, true).await?;
+        Ok((view, after))
+    }
+
+    async fn annotate(&self, annotation: Annotate) -> Result<Value, Value> {
+        let (status, session) = self.status().await?;
+        let base_revision = annotation.base_revision.unwrap_or_else(|| {
+            annotation
+                .envelope
+                .as_ref()
+                .map_or(status.scene_revision, |h| h.scene_revision)
+        });
+        let update = Update::SceneDelta {
+            base_revision,
+            changes: annotation
+                .shapes
+                .into_iter()
+                .map(|shape| match shape {
+                    AnnotationShape::Absolute(shape) => Ok(shape),
+                    AnnotationShape::Rectangle { normalized_rect } => {
+                        let views = session.views.lock().unwrap();
+                        let source = views
+                            .last
+                            .as_ref()
+                            .filter(|v| {
+                                annotation
+                                    .envelope
+                                    .as_ref()
+                                    .and_then(|e| e.observation_id)
+                                    .is_none_or(|id| id == v.id)
+                            })
+                            .ok_or_else(|| error(-32602, "stale_context"))?;
+                        normalized_rect
+                            .resolve(source.bounds)
+                            .map_err(|_| error(-32602, "invalid_request"))
+                    }
+                })
+                .collect::<Result<_, _>>()?,
         };
-        let obs = match host
-            .observe_since(capture, request.roi, None)
-            .await
-            .map_err(host_error)?
-        {
-            ObserveResult::Full(obs) => obs,
-            ObserveResult::Unchanged { .. } => {
-                return Err(error(-32603, "Expected a full post-action observation"));
+        control::ControlValidation::update(&update).map_err(control_error)?;
+        if let Some(request_id) = annotation.request_id {
+            if base_revision != status.scene_revision {
+                return Err(error(-32602, "stale_context"));
             }
-        };
-        let mut candidate = None;
-        let shot = screenshot_encoded(
-            envelope(&status),
-            obs,
-            request,
-            &mut candidate,
-            Some(receipt.clone()),
-        )
-        .await?;
-        // Capture/encoding can cross a local Stop, session reset or another
-        // client's observe. Do not publish or remember that superseded frame.
-        let after = host.status().await.map_err(host_error)?;
-        if control::blocked(after.state) {
-            return Err(blocked(after.state));
+            let observation = session.source(request_id, annotation.envelope.as_ref(), &status)?;
+            let client = session.client().await?;
+            let Update::SceneDelta { changes, .. } = update else {
+                unreachable!()
+            };
+            let annotation = AnnotationRequest {
+                observation,
+                coordinates: CoordinateSpace::SourceNormalized,
+                changes,
+            };
+            return session
+                .result(
+                    ExternalRequest::Annotate {
+                        client,
+                        request_id,
+                        annotation,
+                    },
+                    request_id,
+                    false,
+                )
+                .await;
         }
-        if after.session_id != status.session_id
-            || after.generation_id != status.generation_id
-            || after.execution_epoch != status.execution_epoch
-            || after.next_seq != status.next_seq
-            || after.scene_revision != status.scene_revision
-            || after.grant_owner.is_some()
-            || after.observation_id != candidate.as_ref().map(|view| view.id)
-        {
+        // Legacy scene deltas retain Session ownership across MCP connections.
+        // Owner treats them as read-only and never acquires an execution grant.
+        let header = annotation
+            .envelope
+            .unwrap_or_else(|| session.implicit(&status));
+        let outcome = self
+            .host
+            .submit(None, header, update)
+            .await
+            .map_err(host_error)?;
+        submission_result(
+            SubmitReply {
+                outcome,
+                observation: None,
+            },
+            false,
+            &session.views,
+        )
+        .await
+    }
+}
+
+impl ClientSession<'_> {
+    async fn result(
+        &self,
+        request: ExternalRequest,
+        request_id: RequestId,
+        inline: bool,
+    ) -> Result<Value, Value> {
+        let ExternalReply::Result(state) = self.external(request).await? else {
+            return Err(error(-32000, "Expected a request result"));
+        };
+        match state {
+            RequestState::Submitted(reply) => submission_result(*reply, inline, &self.views).await,
+            RequestState::Refused(code @ control::RefusalCode::ConfirmationUnavailable) => {
+                let mut data = control::ResultMsg::Failed(code.label().into()).wire_payload();
+                data["request_id"] = json!(request_id);
+                data["state"] = json!(state);
+                Ok(tool_result(data, true))
+            }
+            state => Ok(tool_result(
+                json!({"request_id":request_id,"state":state}),
+                matches!(state, RequestState::Refused(_)),
+            )),
+        }
+    }
+}
+
+impl ClientSession<'_> {
+    fn inline_viewport(
+        &self,
+        status: &ControlStatus,
+        header: &Envelope,
+        monitor_id: Option<String>,
+        max_size: Option<(u32, u32)>,
+        output: Option<ObservationOutput>,
+    ) -> Result<Observe, Value> {
+        let views = self.views.lock().unwrap();
+        let prior = views.last.as_ref().filter(|view| {
+            Some(view.id) == status.observation_id && Some(view.id) == header.observation_id
+        });
+        if prior.is_none() && views.last.as_ref().is_some_and(|view| view.cropped) {
             return Err(error(
-                -32000,
-                "Session or observation changed during capture",
+                -32602,
+                "Refresh the scoped observation before requesting an inline image",
             ));
         }
-        *last = candidate;
-        Ok(shot)
-    }
-    .await;
-    match attempt {
-        Ok(shot) => Ok(shot),
-        Err(observation_error) => {
-            receipt["observation"] = json!({
-                "status": "unavailable",
-                "error": observation_error,
-                "retry_action": false,
-            });
-            Ok(tool_result(receipt, false))
+        let mut scope = prior.map_or_else(Observe::default, |view| view.scope.clone());
+        if let Some(monitor_id) = monitor_id {
+            if scope.roi.is_some() && scope.monitor_id.as_ref() != Some(&monitor_id) {
+                return Err(error(
+                    -32602,
+                    "Observe the new display before requesting an inline image",
+                ));
+            }
+            scope.monitor_id = Some(monitor_id);
         }
+        scope.max_size = max_size.or(scope.max_size);
+        scope.output = output.unwrap_or_default();
+        Ok(scope)
     }
+}
+
+fn same_action_context(before: &ControlStatus, after: &ControlStatus) -> bool {
+    !control::blocked(after.state)
+        && before.session_id == after.session_id
+        && before.generation_id == after.generation_id
+        && before.execution_epoch == after.execution_epoch
+        && after.grant_owner.is_none()
+}
+
+fn observation_metadata(observation: &Value) -> Result<Value, Value> {
+    if let Some(meta) = observation.get("structuredContent") {
+        return Ok(meta.clone());
+    }
+    observation["content"][0]["text"]
+        .as_str()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .ok_or_else(|| error(-32603, "Missing observation metadata"))
 }
 
 async fn submission_result(
     reply: SubmitReply,
     return_observation: bool,
-    last: &mut Option<SentView>,
+    views: &Mutex<ClientViews>,
 ) -> Result<Value, Value> {
     let data = match reply.outcome {
         SubmissionOutcome::Applied {
@@ -686,18 +1610,31 @@ async fn submission_result(
             if return_observation {
                 if let Some(observation) = reply.observation {
                     let id = observation.observation_id;
-                    let monitor_id = observation
-                        .monitors
-                        .iter()
-                        .find(|monitor| monitor.bounds == observation.bounds)
-                        .map(|monitor| monitor.id.clone());
+                    let bounds = observation.bounds;
+                    #[cfg(target_os = "macos")]
+                    let active_window = observation.active_window.clone();
                     if let Ok((meta, image)) = encode_observation(observation).await {
-                        *last = Some(SentView {
+                        let mut views = views.lock().unwrap();
+                        let source =
+                            views
+                                .last
+                                .as_ref()
+                                .and_then(|view| view.source)
+                                .and_then(|old| {
+                                    Some(ObservationRef {
+                                        surface_id: old.surface_id,
+                                        observation_id: id.try_into().ok()?,
+                                    })
+                                });
+                        views.last = Some(SentView {
+                            bounds,
                             id,
+                            source,
                             token: None,
-                            monitor_id,
-                            max_size: None,
-                            roi: None,
+                            cropped: false,
+                            scope: Observe::default(),
+                            #[cfg(target_os = "macos")]
+                            active_window,
                         });
                         data["observation"] = meta;
                         return Ok(image_result(data, image));
@@ -720,14 +1657,13 @@ async fn submission_result(
             data
         }
         SubmissionOutcome::Block(outcome) => {
-            let mut data = json!({"status":"block", "outcome":outcome});
-            if matches!(outcome, control::BlockOutcome::Planned { .. }) {
+            let planned = matches!(outcome, control::BlockOutcome::Planned { .. });
+            let aborted = matches!(outcome, control::BlockOutcome::Aborted { .. });
+            let mut data = control::ResultMsg::Block(outcome).wire_payload();
+            if planned {
                 data["executed"] = json!(false);
             }
-            return Ok(tool_result(
-                data,
-                matches!(outcome, control::BlockOutcome::Aborted { .. }),
-            ));
+            return Ok(tool_result(data, aborted));
         }
         SubmissionOutcome::Reviewing(ReviewId(id)) => json!({
             "status":"reviewing","review_id":id,"reason":"Awaiting confirmation on the desktop"
@@ -745,7 +1681,7 @@ async fn submission_result(
                     true,
                 )),
                 Rejection::Failed(reason) => Ok(tool_result(
-                    json!({"status":"failed","reason":reason}),
+                    control::ResultMsg::Failed(reason).wire_payload(),
                     true,
                 )),
                 Rejection::Invalid(message) => Err(error(-32602, message)),
@@ -755,58 +1691,73 @@ async fn submission_result(
     Ok(tool_result(data, false))
 }
 
-// One successfully returned viewport per transport. Never retain a screenshot
-// or borrow the model's or a confirmation prompt's observation history.
-struct SentView {
-    id: u64,
-    token: Option<ObserveToken>,
-    monitor_id: Option<String>,
-    max_size: Option<(u32, u32)>,
-    roi: Option<Rect>,
+// One delivered baseline per client plus bounded references for retries.
+// Never retain a screenshot or borrow another recipient's history.
+#[derive(Default)]
+struct ClientViews {
+    last: Option<SentView>,
+    sources: VecDeque<(RequestId, ObservationRef)>,
 }
 
-async fn screenshot_encoded(
-    mut header: Envelope,
-    mut observation: HostObservation,
-    request: Observe,
-    last: &mut Option<SentView>,
-    action: Option<Value>,
-) -> Result<Value, Value> {
-    let id = observation.observation_id;
-    let token = observation.take_observe_token();
-    let monitor_id = token
-        .as_ref()
-        .and_then(|t| t.monitor_id.clone())
-        .or(request.monitor_id);
-    let (mut meta, image) = encode_observation(observation).await?;
-    header.observation_id = Some(id);
-    meta["monitor_id"] = json!(monitor_id);
-    meta["max_size"] = json!(request.max_size);
-    meta["roi"] = json!(request.roi);
-    meta["envelope"] = json!(header);
-    if let Some(action) = action {
-        meta["action"] = action;
-    }
-    *last = Some(SentView {
-        id,
-        token,
-        monitor_id,
-        max_size: request.max_size,
-        roi: request.roi,
-    });
-    Ok(image_result(meta, image))
+struct SentView {
+    bounds: crate::desktop::Rect,
+    source: Option<ObservationRef>,
+    id: u64,
+    token: Option<ObserveToken>,
+    cropped: bool,
+    scope: Observe,
+    #[cfg(target_os = "macos")]
+    active_window: Option<crate::desktop::WindowInfo>,
 }
 
 async fn encode_observation(observation: HostObservation) -> Result<(Value, String), Value> {
+    match encode_output(observation, ObservationOutput::Image).await? {
+        (meta, EncodedObservation::Image(data)) => Ok((meta, data)),
+        #[cfg(target_os = "macos")]
+        (_, EncodedObservation::Text(_)) => unreachable!("image output requested"),
+    }
+}
+
+enum EncodedObservation {
+    Image(String),
+    #[cfg(target_os = "macos")]
+    Text(crate::desktop::macos::ocr::Transcript),
+}
+
+impl EncodedObservation {
+    fn result(self, meta: Value) -> Value {
+        match self {
+            Self::Image(image) => image_result(meta, image),
+            #[cfg(target_os = "macos")]
+            Self::Text(transcript) => {
+                let mut meta = meta;
+                meta["ocr"] = json!(transcript);
+                tool_result(meta, false)
+            }
+        }
+    }
+}
+
+async fn encode_output(
+    observation: HostObservation,
+    output: ObservationOutput,
+) -> Result<(Value, EncodedObservation), Value> {
     let image = observation.image;
     let ((width, height), data) = tokio::task::spawn_blocking(move || {
         let dimensions = ImageReader::with_format(std::io::Cursor::new(&image), ImageFormat::Jpeg)
-            .into_dimensions()?;
-        Ok::<_, image::ImageError>((dimensions, STANDARD.encode(image)))
+            .into_dimensions()
+            .map_err(|err| error(-32603, err.to_string()))?;
+        let encoded = match output {
+            ObservationOutput::Image => EncodedObservation::Image(STANDARD.encode(image)),
+            #[cfg(target_os = "macos")]
+            ObservationOutput::Text => EncodedObservation::Text(
+                crate::desktop::macos::ocr::recognize(&image).map_err(|err| error(-32603, err))?,
+            ),
+        };
+        Ok::<_, Value>((dimensions, encoded))
     })
     .await
-    .map_err(|_| error(-32603, "Image encoder unavailable"))?
-    .map_err(|err| error(-32603, err.to_string()))?;
+    .map_err(|_| error(-32603, "Observation encoder unavailable"))??;
     let meta = json!({
         "bounds": observation.bounds,
         "monitors": observation.monitors,
@@ -833,6 +1784,205 @@ fn image_result(meta: Value, data: String) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::local::test_host;
+
+    fn tool(id: u64, name: &str, args: Value) -> Value {
+        json!({"jsonrpc":"2.0", "id":id, "method":"tools/call", "params":{"name":name, "arguments":args}})
+    }
+
+    #[tokio::test]
+    async fn view_coordinate_action_and_get_result_dispatch_only_once() {
+        let (host, desktop) = test_host().await;
+        let dispatcher = Dispatcher::new(&host);
+        let response = dispatcher
+            .dispatch(tool(
+                1,
+                "desktop_observe",
+                json!({
+                    "roi":{"x":-15,"y":5,"width":30,"height":10},"max_size":[15,5]
+                }),
+            ))
+            .await
+            .unwrap();
+        let meta: Value =
+            serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        let act = tool(
+            2,
+            "desktop_act",
+            json!({
+                "request_id":"1", "coordinates":{"view_normalized":meta["viewport"]["view_id"]},
+                "action":{"move":{"target":{"point":{"x":0.0,"y":0.0}}}}, "post_action":"client_managed"
+            }),
+        );
+        let applied = dispatcher.dispatch(act.clone()).await.unwrap();
+        assert_eq!(applied["result"]["isError"], false, "{applied}");
+        let next = dispatcher
+            .dispatch(tool(4, "desktop_observe", json!({})))
+            .await
+            .unwrap();
+        assert_eq!(next["result"]["isError"], false);
+        assert_eq!(dispatcher.dispatch(act).await.unwrap(), applied);
+        let lookup = dispatcher
+            .dispatch(tool(3, "session_status", json!({"get_result":"1"})))
+            .await
+            .unwrap();
+        assert_eq!(lookup["result"], applied["result"]);
+        let recorded = desktop.recorded();
+        let [crate::desktop::Primitive::Move { point }] = recorded.as_slice() else {
+            panic!("{recorded:?}")
+        };
+        assert_eq!(
+            point.to_pixel(desktop.observations()[0].bounds).unwrap(),
+            (-15, 5)
+        );
+        dispatcher.retire().await;
+        host.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn semantic_selectors_reject_before_ipc_and_unsupported_reads_preserve_the_crop() {
+        struct NoRequests;
+        impl DaemonIpc for NoRequests {
+            fn request(
+                &self,
+                _: crate::daemon::IpcRequest,
+            ) -> futures::future::BoxFuture<'_, io::Result<crate::daemon::IpcResponse>>
+            {
+                panic!("invalid selector reached the daemon")
+            }
+        }
+        let ipc = IpcHost::new(Arc::new(NoRequests));
+        let roi = json!({"x":-10,"y":0,"width":20,"height":20});
+        for mut args in [
+            json!({"roi":roi}),
+            json!({"max_size":[10,10]}),
+            json!({"monitor_id":"left"}),
+            json!({"since_observation_id":1}),
+        ] {
+            args["include_image"] = false.into();
+            let reply = Dispatcher::new(&ipc)
+                .dispatch(tool(1, "desktop_observe", args))
+                .await
+                .unwrap();
+            assert_eq!(reply["error"]["code"], -32602);
+        }
+        let (host, driver) = test_host().await;
+        let dispatcher = Dispatcher::new(&host);
+        let status = dispatcher
+            .dispatch(tool(1, "session_status", json!({})))
+            .await
+            .unwrap();
+        let ops = &status["result"]["structuredContent"]["host_capabilities"]["operations"];
+        assert!(ops["semantic_only"].is_boolean());
+        let image = dispatcher
+            .dispatch(tool(2, "desktop_observe", json!({"roi":roi})))
+            .await
+            .unwrap();
+        let meta: Value =
+            serde_json::from_str(image["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(meta["viewport"]["delivered_raster"], json!([20, 20]));
+        if ops["semantic_only"] == false {
+            let result = dispatcher
+                .dispatch(tool(3, "desktop_observe", json!({"include_image": false})))
+                .await
+                .unwrap();
+            assert_eq!(result["error"]["code"], -32000);
+        }
+        let act = dispatcher.dispatch(tool(4, "desktop_act", json!({
+            "action":{"move":{"target":{"point":{"x":0.1,"y":0.1}}}}, "return_observation":true
+        }))).await.unwrap();
+        assert_eq!(act["error"]["code"], -32602);
+        assert_eq!(driver.observations().len(), 1);
+        assert!(driver.recorded().is_empty());
+        dispatcher.retire().await;
+        host.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn lookup_and_release_pass_an_unfinished_hold_on_the_same_pipe() {
+        use tokio::time::{Duration, timeout};
+
+        let (host, driver) = test_host().await;
+        let (client, server) = io::duplex(8192);
+        let (read, write) = io::split(server);
+        let task = tokio::spawn(serve_rw(
+            host.control().clone(),
+            BufReader::new(read),
+            write,
+        ));
+        let (read, mut write) = io::split(client);
+        let mut lines = BufReader::new(read).lines();
+        let read = async |lines: &mut io::Lines<BufReader<io::ReadHalf<io::DuplexStream>>>| {
+            let line = timeout(Duration::from_millis(500), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        write_response(
+            &mut write,
+            tool(
+                1,
+                "desktop_act",
+                json!({"action":{"begin_turn":{}}, "request_id":"1"}),
+            ),
+        )
+        .await
+        .unwrap();
+        let begin = read(&mut lines).await;
+        assert!(
+            begin["result"]["structuredContent"]["state"]["begun"].is_object(),
+            "{begin}"
+        );
+        write_response(&mut write, tool(2, "desktop_observe", json!({})))
+            .await
+            .unwrap();
+        assert_eq!(read(&mut lines).await["result"]["isError"], false);
+        write_response(&mut write, tool(3, "desktop_act", json!({
+            "request_id":"2", "action":{"hold":{"duration_ms":1000,"inputs":{"keys":{"keys":["a"]}}}}
+        }))).await.unwrap();
+        timeout(Duration::from_millis(500), async {
+            while driver.held_keys().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        write_response(
+            &mut write,
+            tool(4, "session_status", json!({"get_result":"2"})),
+        )
+        .await
+        .unwrap();
+        let state = read(&mut lines).await;
+        assert_eq!(state["id"], 4, "{state}");
+        let step = &state["result"]["structuredContent"]["state"]["in_flight"];
+        assert!(step["proposal_id"].is_string(), "{state}");
+        write_response(
+            &mut write,
+            tool(
+                5,
+                "desktop_act",
+                json!({
+                    "request_id":"3","action":{"release":{"step":step}}
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+        let release = read(&mut lines).await;
+        assert_eq!(
+            release["result"]["structuredContent"]["state"], "completed",
+            "{release}"
+        );
+        assert_eq!(read(&mut lines).await["id"], 3);
+        assert!(driver.held_keys().is_empty());
+        write.shutdown().await.unwrap();
+        task.await.unwrap().unwrap();
+        host.stop().await.unwrap();
+    }
 
     fn contains_key(value: &Value, needle: &str) -> bool {
         match value {

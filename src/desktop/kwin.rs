@@ -17,6 +17,7 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 
+use super::xdg::parse_desktop_entry_section;
 use super::{DesktopError, Rect};
 
 pub const KWIN_DESKTOP_FILE: &str = "deskdive.desktop";
@@ -80,48 +81,16 @@ fn current_exe() -> Result<PathBuf, DesktopError> {
 }
 
 fn desktop_entry_paths_from(data_home: &Path, data_dirs: Option<&str>) -> Vec<PathBuf> {
-    let mut paths = vec![data_home.join("applications").join(KWIN_DESKTOP_FILE)];
-    let data_dirs = data_dirs
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or("/usr/local/share:/usr/share");
-    for dir in data_dirs.split(':') {
-        let dir = dir.trim();
-        if dir.is_empty() {
-            continue;
-        }
-        let base = PathBuf::from(dir);
-        if !base.is_absolute() {
-            continue;
-        }
-        let path = base.join("applications").join(KWIN_DESKTOP_FILE);
-        if !paths.contains(&path) {
-            paths.push(path);
-        }
-    }
-    paths
-}
-
-fn resolve_data_home(
-    xdg_data_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Result<PathBuf, DesktopError> {
-    if let Some(dir) = xdg_data_home
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-    {
-        return Ok(dir);
-    }
-    let home = home
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| unavailable("HOME is unset; cannot locate desktop entries"))?;
-    Ok(PathBuf::from(home).join(".local/share"))
+    super::xdg::application_dirs_from(data_home, data_dirs)
+        .into_iter()
+        .map(|dir| dir.join(KWIN_DESKTOP_FILE))
+        .collect()
 }
 
 fn env_data_home() -> Result<PathBuf, DesktopError> {
     let xdg = std::env::var_os("XDG_DATA_HOME");
     let home = std::env::var_os("HOME");
-    resolve_data_home(xdg.as_deref(), home.as_deref())
+    super::xdg::resolve_data_home(xdg.as_deref(), home.as_deref())
 }
 
 pub fn desktop_entry_path() -> Result<PathBuf, DesktopError> {
@@ -254,31 +223,6 @@ fn exec_matches_in(raw: &str, exe: &Path, path_env: Option<&OsStr>) -> bool {
 fn exec_matches(raw: &str, exe: &Path) -> bool {
     let path_env = std::env::var_os("PATH");
     exec_matches_in(raw, exe, path_env.as_deref())
-}
-
-fn parse_desktop_entry_section(content: &str) -> Option<BTreeMap<String, String>> {
-    let mut in_desktop = false;
-    let mut saw_desktop = false;
-    let mut values = BTreeMap::new();
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            in_desktop = trimmed == "[Desktop Entry]";
-            if in_desktop {
-                saw_desktop = true;
-            }
-            continue;
-        }
-        if !in_desktop || trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some((key, value)) = trimmed.split_once('=') {
-            values
-                .entry(key.trim().to_owned())
-                .or_insert_with(|| value.trim().to_owned());
-        }
-    }
-    saw_desktop.then_some(values)
 }
 
 fn merge_desktop_entry(
@@ -1332,28 +1276,6 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-    }
-
-    #[test]
-    fn relative_xdg_data_home_is_ignored() {
-        assert_eq!(
-            resolve_data_home(
-                Some(OsStr::new("relative/data")),
-                Some(OsStr::new("/home/me"))
-            )
-            .unwrap(),
-            PathBuf::from("/home/me/.local/share")
-        );
-        assert_eq!(
-            resolve_data_home(Some(OsStr::new("/data/home")), Some(OsStr::new("/home/me")))
-                .unwrap(),
-            PathBuf::from("/data/home")
-        );
-        assert_eq!(
-            resolve_data_home(Some(OsStr::new("")), Some(OsStr::new("/home/me"))).unwrap(),
-            PathBuf::from("/home/me/.local/share")
-        );
-        assert!(resolve_data_home(None, None).is_err());
     }
 
     #[test]

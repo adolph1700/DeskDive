@@ -5,47 +5,47 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DeskDive v0.4.0 architecture, upgrade, and next steps | DeskDive</title>
   <meta name="description" content="Summary of DeskDive v0.4.0 changes across the four desktop backends and five-role inference router, v0.3 config migration, verified measurements and limits, and next steps.">
-  <link rel="canonical" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/">
-  <link rel="alternate" hreflang="en" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/">
-  <link rel="alternate" hreflang="zh-CN" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/zh-cn/">
-  <link rel="alternate" hreflang="ja" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/ja/">
-  <link rel="alternate" hreflang="ko" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/ko/">
-  <link rel="alternate" hreflang="es" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/es/">
-  <link rel="alternate" hreflang="pt-BR" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/pt-br/">
-  <link rel="alternate" hreflang="ru" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/ru/">
-  <link rel="alternate" hreflang="x-default" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/">
-  <link rel="alternate" type="text/plain" href="https://lymvista.github.io/DeskDive/llms-full.txt" title="DeskDive Full LLM Context">
+  <link rel="canonical" href="https://deskdive.dev/notes/v0-4-architecture/">
+  <link rel="alternate" hreflang="en" href="https://deskdive.dev/notes/v0-4-architecture/">
+  <link rel="alternate" hreflang="zh-CN" href="https://deskdive.dev/notes/v0-4-architecture/zh-cn/">
+  <link rel="alternate" hreflang="ja" href="https://deskdive.dev/notes/v0-4-architecture/ja/">
+  <link rel="alternate" hreflang="ko" href="https://deskdive.dev/notes/v0-4-architecture/ko/">
+  <link rel="alternate" hreflang="es" href="https://deskdive.dev/notes/v0-4-architecture/es/">
+  <link rel="alternate" hreflang="pt-BR" href="https://deskdive.dev/notes/v0-4-architecture/pt-br/">
+  <link rel="alternate" hreflang="ru" href="https://deskdive.dev/notes/v0-4-architecture/ru/">
+  <link rel="alternate" hreflang="x-default" href="https://deskdive.dev/notes/v0-4-architecture/">
+  <link rel="alternate" type="text/plain" href="https://deskdive.dev/llms-full.txt" title="DeskDive Full LLM Context">
   <link rel="stylesheet" href="../../styles.css">
 
   <meta property="og:title" content="DeskDive v0.4.0 architecture, upgrade, and next steps">
   <meta property="og:description" content="Summary of DeskDive v0.4.0 changes across the four desktop backends and five-role inference router, v0.3 config migration, verified measurements and limits, and next steps.">
   <meta property="og:type" content="article">
-  <meta property="og:url" content="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/">
-  <meta property="og:image" content="https://lymvista.github.io/DeskDive/assets/deskdive-social-preview.png">
+  <meta property="og:url" content="https://deskdive.dev/notes/v0-4-architecture/">
+  <meta property="og:image" content="https://deskdive.dev/assets/og.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
 
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="DeskDive v0.4.0 architecture, upgrade, and next steps">
   <meta name="twitter:description" content="Summary of DeskDive v0.4.0 changes across the four desktop backends and five-role inference router, v0.3 config migration, verified measurements and limits, and next steps.">
-  <meta name="twitter:image" content="https://lymvista.github.io/DeskDive/assets/deskdive-social-preview.png">
+  <meta name="twitter:image" content="https://deskdive.dev/assets/og.png">
 
   <script type="application/ld+json">
   {
-    "@context": "https://schema.org",
-    "@type": "TechArticle",
-    "headline": "DeskDive v0.4.0 architecture, upgrade, and next steps",
-    "inLanguage": "en",
-    "datePublished": "2026-12-19",
-    "dateModified": "2026-12-19",
-    "mainEntityOfPage": "https://lymvista.github.io/DeskDive/notes/v0-4-architecture/",
-    "image": "https://lymvista.github.io/DeskDive/assets/deskdive-social-preview.png",
-    "author": {
-      "@type": "Person",
-      "name": "lymvista"
-    },
-    "description": "Summary of DeskDive v0.4.0 changes across the four desktop backends and five-role inference router, v0.3 config migration, verified measurements and limits, and next steps."
-  }
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "DeskDive v0.4.0 architecture, upgrade, and next steps",
+  "inLanguage": "en",
+  "datePublished": "2026-12-19",
+  "dateModified": "2026-12-19",
+  "mainEntityOfPage": "https://deskdive.dev/notes/v0-4-architecture/",
+  "image": "https://deskdive.dev/assets/og.png",
+  "author": {
+    "@type": "Person",
+    "name": "lymvista"
+  },
+  "description": "Summary of DeskDive v0.4.0 changes across the four desktop backends and five-role inference router, v0.3 config migration, verified measurements and limits, and next steps."
+}
   </script>
 </head>
 <body>

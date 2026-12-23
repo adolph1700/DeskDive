@@ -5,47 +5,47 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Архитектура DeskDive v0.4.0, обновление и дальнейшие шаги | DeskDive</title>
   <meta name="description" content="Обзор изменений DeskDive v0.4.0: четыре бэкенда ОС, 5-ролевой роутер инференса, резидентный демон и TUI, миграция конфигов v0.3, проверенные замеры, ограничения и следующие шаги.">
-  <link rel="canonical" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/ru/">
-  <link rel="alternate" hreflang="en" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/">
-  <link rel="alternate" hreflang="zh-CN" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/zh-cn/">
-  <link rel="alternate" hreflang="ja" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/ja/">
-  <link rel="alternate" hreflang="ko" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/ko/">
-  <link rel="alternate" hreflang="es" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/es/">
-  <link rel="alternate" hreflang="pt-BR" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/pt-br/">
-  <link rel="alternate" hreflang="ru" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/ru/">
-  <link rel="alternate" hreflang="x-default" href="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/">
-  <link rel="alternate" type="text/plain" href="https://lymvista.github.io/DeskDive/llms-full.txt" title="DeskDive Full LLM Context">
+  <link rel="canonical" href="https://deskdive.dev/notes/v0-4-architecture/ru/">
+  <link rel="alternate" hreflang="en" href="https://deskdive.dev/notes/v0-4-architecture/">
+  <link rel="alternate" hreflang="zh-CN" href="https://deskdive.dev/notes/v0-4-architecture/zh-cn/">
+  <link rel="alternate" hreflang="ja" href="https://deskdive.dev/notes/v0-4-architecture/ja/">
+  <link rel="alternate" hreflang="ko" href="https://deskdive.dev/notes/v0-4-architecture/ko/">
+  <link rel="alternate" hreflang="es" href="https://deskdive.dev/notes/v0-4-architecture/es/">
+  <link rel="alternate" hreflang="pt-BR" href="https://deskdive.dev/notes/v0-4-architecture/pt-br/">
+  <link rel="alternate" hreflang="ru" href="https://deskdive.dev/notes/v0-4-architecture/ru/">
+  <link rel="alternate" hreflang="x-default" href="https://deskdive.dev/notes/v0-4-architecture/">
+  <link rel="alternate" type="text/plain" href="https://deskdive.dev/llms-full.txt" title="DeskDive Full LLM Context">
   <link rel="stylesheet" href="../../../styles.css">
 
   <meta property="og:title" content="Архитектура DeskDive v0.4.0, обновление и дальнейшие шаги">
   <meta property="og:description" content="Обзор изменений DeskDive v0.4.0: четыре бэкенда ОС, 5-ролевой роутер инференса, резидентный демон и TUI, миграция конфигов v0.3, проверенные замеры, ограничения и следующие шаги.">
   <meta property="og:type" content="article">
-  <meta property="og:url" content="https://lymvista.github.io/DeskDive/notes/v0-4-architecture/ru/">
-  <meta property="og:image" content="https://lymvista.github.io/DeskDive/assets/deskdive-social-preview.png">
+  <meta property="og:url" content="https://deskdive.dev/notes/v0-4-architecture/ru/">
+  <meta property="og:image" content="https://deskdive.dev/assets/og.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
 
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Архитектура DeskDive v0.4.0, обновление и дальнейшие шаги">
   <meta name="twitter:description" content="Обзор изменений DeskDive v0.4.0: четыре бэкенда ОС, 5-ролевой роутер инференса, резидентный демон и TUI, миграция конфигов v0.3, проверенные замеры, ограничения и следующие шаги.">
-  <meta name="twitter:image" content="https://lymvista.github.io/DeskDive/assets/deskdive-social-preview.png">
+  <meta name="twitter:image" content="https://deskdive.dev/assets/og.png">
 
   <script type="application/ld+json">
   {
-    "@context": "https://schema.org",
-    "@type": "TechArticle",
-    "headline": "Архитектура DeskDive v0.4.0, обновление и дальнейшие шаги",
-    "inLanguage": "ru",
-    "datePublished": "2026-12-19",
-    "dateModified": "2026-12-20",
-    "mainEntityOfPage": "https://lymvista.github.io/DeskDive/notes/v0-4-architecture/ru/",
-    "image": "https://lymvista.github.io/DeskDive/assets/deskdive-social-preview.png",
-    "author": {
-      "@type": "Person",
-      "name": "lymvista"
-    },
-    "description": "Обзор изменений DeskDive v0.4.0: четыре бэкенда ОС, 5-ролевой роутер инференса, резидентный демон и TUI, миграция конфигов v0.3, проверенные замеры, ограничения и следующие шаги."
-  }
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Архитектура DeskDive v0.4.0, обновление и дальнейшие шаги",
+  "inLanguage": "ru",
+  "datePublished": "2026-12-19",
+  "dateModified": "2026-12-20",
+  "mainEntityOfPage": "https://deskdive.dev/notes/v0-4-architecture/ru/",
+  "image": "https://deskdive.dev/assets/og.png",
+  "author": {
+    "@type": "Person",
+    "name": "lymvista"
+  },
+  "description": "Обзор изменений DeskDive v0.4.0: четыре бэкенда ОС, 5-ролевой роутер инференса, резидентный демон и TUI, миграция конфигов v0.3, проверенные замеры, ограничения и следующие шаги."
+}
   </script>
 </head>
 <body>
@@ -218,9 +218,9 @@
           <li><strong>Размеры бинарников (v0.4.0)</strong>: Linux x86_64 <strong>18.1 MiB</strong> (включая <code>--features wayland</code>, TUI, демон и 6 локалей), macOS Apple Silicon <strong>13.4 MiB</strong>, Windows x64 <strong>14.8 MiB</strong>. (Начиная с <code>v0.4.1</code> после включения fat-LTO размеры снизились до <strong>13.8</strong>, <strong>10.2</strong> и <strong>11.4 MiB</strong>.)</li>
           <li><strong>Linux X11 (<code>i9-14900KF + RTX 4090</code>)</strong>: захват 1080p 5.74 ms p50, проверка фокуса 2.3 us p50, отклик <code>Stop</code> 10.74 ms, указатель <code>Dexter-1-0.8B</code> 24.83 ms, 72/72 проверок TUI PTY.</li>
           <li><strong>Linux Wayland</strong>: встроен в релизные архивы Linux вместе с <code>deskdive register</code>. KWin <code>ScreenShot2</code> показал медиану 21.24 ms с Pill/Popover/треем на <code>wlr-layer-shell</code>; Sway проверил живое переключение масштаба 1.0 и 1.5; GNOME Portal ScreenCast дал медиану 266.5 ms. <strong>Ограничение</strong>: в GNOME нет <code>wlr-layer-shell</code>, и там, где бэкенд указателя Wayland не подтверждает физический источник ввода, карточки <code>Confirm</code> и ACP возвращают <code>Unavailable</code> (для интерактивного подтверждения через XWayland используйте <code>--session x11</code>).</li>
-          <li><strong>macOS Apple Silicon (Apple M4, 4K 2x Retina)</strong>: 250/250 базовых/нативных тестов и 113/113 кроссплатформенных тестов, исключение HUD в <code>ScreenCaptureKit</code>, трей <code>NSStatusBar</code>, безопасная область <code>visibleFrame</code>, освобождение управления <strong>5.57–10.63 ms p50</strong> в 5 сценариях (по <code>n = 10</code>) и отмена Calm при сдвиге на 3 px.</li>
+          <li><strong>macOS Apple Silicon (Apple M4, 4K 2x Retina)</strong>: 250/250 базовых/нативных тестов и 113/113 кроссплатформенных тестов, исключение HUD в <code>ScreenCaptureKit</code>, трей <code>NSStatusBar</code>, безопасная область <code>visibleFrame</code>, освобождение управления <strong>5.57-10.63 ms p50</strong> в 5 сценариях (по <code>n = 10</code>) и отмена Calm при сдвиге на 3 px.</li>
           <li><strong>Windows 10/11 (1920x1080, 96 и 144 DPI)</strong>: 54/54 тестов, многослойный HUD при 100% и 150% DPI, восстановление трея по <code>TaskbarCreated</code>, ввод UTF-8/CJK, безопасный <code>dry_run</code>, IPC через Named Pipe с текущим SID и старт демона из <code>deskdive ui</code> до Ready примерно за 872 ms. <strong>Ограничение</strong>: одновременные мониторы со смешанным DPI еще проверяются.</li>
-          <li><strong>Набор Decider (RTX 4090, 46 кейсов)</strong>: <code>d1-2B</code> 41/46 (условная лицензия), <code>strands-decider-E2B</code> 40/46 (Apache-2.0), <code>VLX-Decide-1.0-2B</code> 38/46 (условная лицензия). Проверенные облачные маршруты SystemOne прошли 28/28 текстовых кейсов (368–386 ms p50) и отклонили изображения (только текст).</li>
+          <li><strong>Набор Decider (RTX 4090, 46 кейсов)</strong>: <code>d1-2B</code> 41/46 (условная лицензия), <code>strands-decider-E2B</code> 40/46 (Apache-2.0), <code>VLX-Decide-1.0-2B</code> 38/46 (условная лицензия). Проверенные облачные маршруты SystemOne прошли 28/28 текстовых кейсов (368-386 ms p50) и отклонили изображения (только текст).</li>
         </ul>
         <p>Полные таблицы: <a href="https://github.com/lymvista/DeskDive/blob/main/docs/benchmarks.md">docs/benchmarks.md</a>.</p>
 

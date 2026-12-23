@@ -26,7 +26,9 @@ fn main() {
         let input = "src/overlay/macos/input.m";
         println!("cargo:rerun-if-changed={input}");
         build.clone().file(input).compile("deskdive_input");
-        build.file(file).compile("deskdive_capture");
+        let ocr = "src/desktop/macos/ocr.m";
+        println!("cargo:rerun-if-changed={ocr}");
+        build.file(file).file(ocr).compile("deskdive_capture");
         for framework in [
             "AVFoundation",
             "VideoToolbox",
@@ -34,6 +36,7 @@ fn main() {
             "CoreVideo",
             "AudioToolbox",
             "CoreGraphics",
+            "Vision",
         ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }

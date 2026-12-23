@@ -47,7 +47,7 @@ DeskDive는 Electron이나 CUDA 없이도 어떤 AI 모델(또는 사용 중인 
 Claude Code, Codex, OpenCode, Cursor에 아래 내용을 붙여 넣으세요(`npx skills add lymvista/DeskDive`도 지원).
 
 ```text
-Read https://raw.githubusercontent.com/lymvista/DeskDive/main/skills/deskdive/SKILL.md and set up DeskDive for me. Install the binary, run `deskdive doctor --json`, and register it with `deskdive connect <claude-code|codex|opencode|cursor|antigravity>` without changing existing providers or environment variables.
+Read https://raw.githubusercontent.com/lymvista/DeskDive/main/skills/deskdive/SKILL.md and set up DeskDive for me. Install the binary, run `deskdive doctor --json`, and register it with `deskdive connect <claude-code|codex|opencode|cursor|antigravity|github-copilot>` without changing existing providers or environment variables.
 ```
 
 ### 직접 설치
@@ -91,7 +91,7 @@ irm https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.ps1
 | 방식 | 시작 명령 | 제공 기능 |
 | --- | --- | --- |
 | **독립 데스크톱 어시스턴트** | `deskdive ui`<br>`deskdive run --text-only` | 3단계 초기 마법사, 8개 언어 UI(독일어·러시아어 포함), 4개 뷰 터미널 콘솔(Live / Models / Activity / System), 선택형 로컬 화면 녹화 및 음성/텍스트 세션. |
-| **Coding Agent용 MCP 도구** | `deskdive connect claude-code`<br><sub>지원: `codex`, `opencode`, `cursor`, `antigravity`</sub> | `deskdive mcp`의 6개 도구(`desktop_observe`, `desktop_act`, `overlay_annotate`, `session_status`, `session_resume`, `session_stop`)를 안전하게 등록. |
+| **Coding Agent용 MCP 도구** | `deskdive connect claude-code`<br><sub>지원: `codex`, `opencode`, `cursor`, `antigravity`, `github-copilot`</sub> | `deskdive mcp`의 6개 도구(`desktop_observe`, `desktop_act`, `overlay_annotate`, `session_status`, `session_resume`, `session_stop`)를 안전하게 등록. |
 | **스크립트 CLI 및 로컬 ACP** | `deskdive doctor --json`<br>`deskdive uplink list` | 19개 `--json` 지원 명령(`record` 포함)과 `qwen`, `gemini`, `claude-agent-acp`, `codex-acp`, `qodercli` 로컬 ACP 연동. |
 
 자세한 사용법은 [docs/cli-and-tui.md](../cli-and-tui.md)와 [docs/configuration.md](../configuration.md)에 있습니다.

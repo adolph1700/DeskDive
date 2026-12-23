@@ -7,7 +7,15 @@ fn help_describes_all_four_commands_and_their_options() {
     for (args, options) in [
         (
             vec!["--help"],
-            vec!["run", "doctor", "bench", "mcp", "--hud-top-offset"],
+            vec![
+                "run",
+                "doctor",
+                "bench",
+                "mcp",
+                "events",
+                "--hud-top-offset",
+                "--hud-monitor",
+            ],
         ),
         (
             vec!["run", "--help"],
@@ -39,7 +47,7 @@ fn help_describes_all_four_commands_and_their_options() {
                     .count()
             )
         );
-        assert!(help.contains("https://lymvista.github.io/DeskDive/"));
+        assert!(help.contains("https://deskdive.dev/"));
         assert!(!help.contains("--demo"));
         for option in options {
             assert!(usage.contains(option), "Missing {option} in {args:?}");
@@ -140,6 +148,7 @@ fn printed_mcp_config_preserves_explicit_hud_overrides() {
     let output = Command::new(BIN)
         .args(["--locale", "zh-CN", "--hud-anchor", "bottom-right", "mcp"])
         .args(["--hud-style", "tray-only", "--skin=-my-skin"])
+        .args(["--hud", "auto", "--hud-monitor", "hud-override"])
         .args(["--hud-scale", "1.25", "--print-config"])
         .env_remove("DESKDIVE_SESSION")
         .output()
@@ -160,6 +169,37 @@ fn printed_mcp_config_preserves_explicit_hud_overrides() {
     assert_eq!(cli.hud_style, Some(HudStyle::TrayOnly));
     assert_eq!(cli.skin.unwrap().as_str(), "-my-skin");
     assert_eq!(cli.hud_scale, Some(1.25));
+    assert_eq!(cli.hud.as_deref(), Some("auto"));
+    assert_eq!(cli.hud_monitor.as_deref(), Some("hud-override"));
+}
+
+#[test]
+fn hud_monitor_selection_is_independent_of_capture_and_cli_overrides_config() {
+    use clap::Parser;
+    use deskdive::{cli::Cli, config::AppConfig};
+
+    let mut app = AppConfig::from_toml_str(
+        "[control]\nmonitor_id = 'capture'\n[ui]\nhud_monitor = 'hud-config'\n",
+    )
+    .unwrap();
+    let cli = Cli::try_parse_from(["deskdive", "--hud", "auto", "mcp"]).unwrap();
+    assert_eq!(
+        cli.hud_options(&app).monitor_id.as_deref(),
+        Some("hud-config")
+    );
+    let cli =
+        Cli::try_parse_from(["deskdive", "mcp", "--hud", "auto", "--hud-monitor=other"]).unwrap();
+    assert_eq!(cli.hud_options(&app).monitor_id.as_deref(), Some("other"));
+    assert_eq!(app.control.monitor_id.as_deref(), Some("capture"));
+    app.ui.hud_monitor = None;
+    let cli = Cli::try_parse_from(["deskdive", "mcp"]).unwrap();
+    assert_eq!(cli.hud_options(&app).monitor_id.as_deref(), Some("capture"));
+    for args in [
+        &["deskdive", "--hud", "unknown", "mcp"][..],
+        &["deskdive", "mcp", "--hud-monitor="],
+    ] {
+        assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
+    }
 }
 
 #[test]
@@ -1336,7 +1376,7 @@ fn an_ambiguous_session_without_anyone_to_ask_still_drives_x11() {
         return;
     };
     let mut child = bin
-        .arg("mcp")
+        .args(["mcp", "--log", "off"])
         .env("HOME", home.path())
         .env("XDG_RUNTIME_DIR", wayland.dir.path())
         .env("WAYLAND_DISPLAY", "wayland-test")
@@ -1518,7 +1558,7 @@ fn mcp_never_prompts_on_a_terminal_when_the_session_is_ambiguous() {
     };
     assert!(run.contains("Which one are you using?"), "{run}");
     // MCP stays silent, because stdin carries the protocol, and says how to choose.
-    let mcp = on_a_terminal("mcp", &env).unwrap();
+    let mcp = on_a_terminal("mcp --log error", &env).unwrap();
     assert!(!mcp.contains("Which one are you using?"), "{mcp}");
     assert!(mcp.contains("--session"), "{mcp}");
 }
@@ -1798,31 +1838,97 @@ fn mcp_binary_reserves_every_stdout_line_for_json_rpc() {
 #[cfg(target_os = "linux")]
 #[test]
 fn bench_writes_real_capture_reports_and_only_runs_gui_when_requested() {
+    use x11rb::{
+        connection::Connection,
+        protocol::xproto::{
+            AtomEnum, ConnectionExt, CreateWindowAux, InputFocus, PropMode, WindowClass,
+        },
+        wrapper::ConnectionExt as _,
+    };
+
     for gui in [false, true] {
         // A provisioned Xvfb can include a real window manager. Never opt in
         // to actuating on the caller's display based on DISPLAY alone.
-        let (_display, mut command, width) = if let Ok(pid) = std::env::var("DESKDIVE_XVFB_PID") {
-            let pid = pid.parse::<u32>().unwrap();
-            let display = std::env::var("DISPLAY").unwrap();
-            let number = display.strip_prefix(':').unwrap().parse::<u16>().unwrap();
-            assert_ne!(number, 0);
-            let lock = std::fs::read_to_string(format!("/tmp/.X{number}-lock")).unwrap();
-            assert_eq!(lock.trim().parse::<u32>().unwrap(), pid);
-            assert_eq!(
-                std::fs::read_to_string(format!("/proc/{pid}/comm"))
-                    .unwrap()
-                    .trim(),
-                "Xvfb"
-            );
-            let mut command = Command::new(BIN);
-            command.env("DESKDIVE_SESSION", "x11");
-            (None, command, 1280)
-        } else {
-            let Some((display, command)) = isolated_display() else {
-                return;
+        let (_display, mut command, width, display_name) =
+            if let Ok(pid) = std::env::var("DESKDIVE_XVFB_PID") {
+                let pid = pid.parse::<u32>().unwrap();
+                let display = std::env::var("DISPLAY").unwrap();
+                let number = display.strip_prefix(':').unwrap().parse::<u16>().unwrap();
+                assert_ne!(number, 0);
+                let lock = std::fs::read_to_string(format!("/tmp/.X{number}-lock")).unwrap();
+                assert_eq!(lock.trim().parse::<u32>().unwrap(), pid);
+                assert_eq!(
+                    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                        .unwrap()
+                        .trim(),
+                    "Xvfb"
+                );
+                let mut command = Command::new(BIN);
+                command.env("DESKDIVE_SESSION", "x11");
+                (None, command, 1280, display)
+            } else {
+                let Some((display, command)) = isolated_display() else {
+                    return;
+                };
+                let name = format!(":{}", display.number);
+                (Some(display), command, 800, name)
             };
-            (Some(display), command, 800)
-        };
+        // Live target preflight requires a focused native window. Keep a
+        // test-owned window covering the benchmark points on the isolated Xvfb
+        // for the duration of the acting benchmark.
+        let _target = gui.then(|| {
+            let (conn, screen_index) = x11rb::connect(Some(&display_name)).unwrap();
+            let screen = &conn.setup().roots[screen_index];
+            let window = conn.generate_id().unwrap();
+            conn.create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                window,
+                screen.root,
+                0,
+                0,
+                screen.width_in_pixels,
+                screen.height_in_pixels,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &CreateWindowAux::new()
+                    .override_redirect(1)
+                    .background_pixel(screen.white_pixel),
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+            conn.change_property8(
+                PropMode::REPLACE,
+                window,
+                AtomEnum::WM_NAME,
+                AtomEnum::STRING,
+                b"DeskDive benchmark fixture",
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+            conn.change_property8(
+                PropMode::REPLACE,
+                window,
+                AtomEnum::WM_CLASS,
+                AtomEnum::STRING,
+                b"fixture\0Benchmark\0",
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+            conn.map_window(window).unwrap().check().unwrap();
+            conn.set_input_focus(InputFocus::PARENT, window, x11rb::CURRENT_TIME)
+                .unwrap()
+                .check()
+                .unwrap();
+            assert_eq!(
+                conn.get_input_focus().unwrap().reply().unwrap().focus,
+                window
+            );
+            conn
+        });
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("reports");
         let config = dir.path().join("bench.toml");
@@ -2296,32 +2402,221 @@ async fn ipc_command(
     expected: deskdive::daemon::IpcRequest,
     reply: deskdive::daemon::IpcResponse,
 ) -> std::process::Output {
+    ipc_session(noun, args, [(expected, reply)], b"").await
+}
+
+#[cfg(unix)]
+async fn ipc_session(
+    noun: &str,
+    args: &[&str],
+    exchanges: impl IntoIterator<Item = (deskdive::daemon::IpcRequest, deskdive::daemon::IpcResponse)>,
+    stdin: &[u8],
+) -> std::process::Output {
     use deskdive::daemon::{IPC_PROTOCOL_VERSION, ipc::IpcWireRequest};
+    use std::{os::unix::fs::PermissionsExt, process::Stdio};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let home = tempfile::tempdir_in("/tmp").unwrap();
     let run = home.path().join(".config/deskdive/run");
     std::fs::create_dir_all(&run).unwrap();
-    let listener = tokio::net::UnixListener::bind(run.join("deskdive.sock")).unwrap();
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let endpoint = run.join("deskdive.sock");
+    let listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
+    std::fs::set_permissions(&endpoint, std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut command = tokio::process::Command::new(BIN);
-    command.env("HOME", home.path()).arg(noun).args(args);
+    command
+        .env("HOME", home.path())
+        .arg(noun)
+        .args(args)
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let serve = async {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let mut bytes = vec![0; stream.read_u32().await.unwrap() as usize];
-        stream.read_exact(&mut bytes).await.unwrap();
-        let wire: IpcWireRequest = rmp_serde::from_slice(&bytes).unwrap();
-        assert_eq!(wire.protocol_version, IPC_PROTOCOL_VERSION);
-        assert_eq!(wire.request, expected);
-        let bytes = rmp_serde::to_vec_named(&reply).unwrap();
-        stream.write_u32(bytes.len() as u32).await.unwrap();
-        stream.write_all(&bytes).await.unwrap();
+        for (expected, reply) in exchanges {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut bytes = vec![0; stream.read_u32().await.unwrap() as usize];
+            stream.read_exact(&mut bytes).await.unwrap();
+            let wire: IpcWireRequest = rmp_serde::from_slice(&bytes).unwrap();
+            assert_eq!(wire.protocol_version, IPC_PROTOCOL_VERSION);
+            assert_eq!(wire.request, expected);
+            let bytes = rmp_serde::to_vec_named(&reply).unwrap();
+            stream.write_u32(bytes.len() as u32).await.unwrap();
+            stream.write_all(&bytes).await.unwrap();
+        }
+    };
+    let invoke = async {
+        let mut child = command.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(stdin).await.unwrap();
+        child.wait_with_output().await.unwrap()
     };
     let (output, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        tokio::join!(command.output(), serve)
+        tokio::join!(invoke, serve)
     })
     .await
     .unwrap();
-    output.unwrap()
+    output
+}
+
+#[test]
+fn events_requires_jsonl_and_accepts_a_full_width_cursor() {
+    use clap::Parser;
+    use deskdive::cli::{Cli, Command};
+
+    let cli = Cli::try_parse_from([
+        "deskdive",
+        "events",
+        "--jsonl",
+        "--after",
+        "18446744073709551615",
+    ])
+    .unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(Command::Events {
+            jsonl: true,
+            after: u64::MAX
+        })
+    ));
+    assert!(Cli::try_parse_from(["deskdive", "events"]).is_err());
+    assert!(Cli::try_parse_from(["deskdive", "events", "--json"]).is_err());
+    assert!(Cli::try_parse_from(["deskdive", "events", "--jsonl", "--after=-1"]).is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn events_jsonl_reads_ipc_with_cursor_and_emits_one_fact_per_line() {
+    use deskdive::{
+        daemon::{IpcRequest, IpcResponse},
+        session_events::{EventStamp, GapFact, SessionEvent, SessionFact},
+    };
+
+    let after = 9_007_199_254_740_992;
+    let instance_id = uuid::Uuid::new_v4();
+    let events = vec![
+        SessionEvent {
+            stamp: EventStamp {
+                schema: 1,
+                instance_id,
+                sequence: after + 2,
+                mono_us: 17,
+            },
+            session_id: "session".into(),
+            fact: SessionFact::Gap(GapFact {
+                first_missing: after + 1,
+                last_missing: after + 2,
+            }),
+        },
+        SessionEvent {
+            stamp: EventStamp {
+                schema: 1,
+                instance_id,
+                sequence: after + 3,
+                mono_us: 18,
+            },
+            session_id: "session".into(),
+            fact: SessionFact::AuthorityRevoked {
+                epoch: deskdive::control::ExecutionEpoch(7),
+            },
+        },
+    ];
+    let output = ipc_command(
+        "events",
+        &["--jsonl", "--after", &after.to_string(), "--locale", "de"],
+        IpcRequest::ReadSessionEvents { after },
+        IpcResponse::SessionEvents(events.clone()),
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.ends_with('\n'));
+    let lines: Vec<_> = stdout.lines().collect();
+    assert_eq!(lines.len(), events.len());
+    for (line, event) in lines.iter().zip(&events) {
+        assert_eq!(serde_json::from_str::<SessionEvent>(line).unwrap(), *event);
+        let json: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(json["stamp"]["sequence"], event.stamp.sequence.to_string());
+        assert_eq!(json["stamp"]["mono_us"], event.stamp.mono_us.to_string());
+    }
+
+    let output = ipc_command(
+        "events",
+        &["--jsonl"],
+        IpcRequest::ReadSessionEvents { after: 0 },
+        IpcResponse::SessionEvents(vec![]),
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        output.stdout.is_empty() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+}
+
+#[cfg(unix)]
+fn assert_desktop_mcp_tools(reply: &serde_json::Value) {
+    let mut names: Vec<_> = reply["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    let mut expected = vec![
+        "desktop_act",
+        "desktop_act_batch",
+        "desktop_observe",
+        "overlay_annotate",
+        "session_resume",
+        "session_status",
+        "session_stop",
+    ];
+    if cfg!(target_os = "macos") {
+        expected.extend(["desktop_form", "desktop_inspect_views", "desktop_workflow"]);
+        expected.sort_unstable();
+    }
+    assert_eq!(names, expected);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn attached_mcp_hud_auto_reports_resident_visibility_without_changing_tools() {
+    use deskdive::{
+        daemon::{IpcRequest, IpcResponse},
+        i18n::{I18nCatalog, Locale, MsgKey},
+    };
+
+    for visible in [false, true] {
+        let status = serde_json::from_value(serde_json::json!({
+            "session": {
+                "state":"ready", "session_id":"resident", "generation_id":1, "scene_revision":0, "next_seq":1,
+                "supervision": {
+                    "surface":"native", "external_working":false, "hold":"free", "hud_visible":visible,
+                    "confirmation_available":visible, "frame_tap":"disabled", "companion":{}, "companion_connected":false
+                }
+            },
+            "instance": {"pid":1,"nonce":uuid::Uuid::new_v4(),"protocol_version":2}
+        })).unwrap();
+        let reply = IpcResponse::Status(status);
+        let output = ipc_session(
+            "mcp",
+            &["--hud", "auto", "--hud-monitor", "other", "--locale", "en"],
+            [
+                (IpcRequest::StatusCurrent, reply.clone()),
+                (IpcRequest::StatusCurrent, reply),
+            ],
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n",
+        )
+        .await;
+        assert!(output.status.success(), "{output:?}");
+        let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(response["id"], 1);
+        assert_desktop_mcp_tools(&response);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let hidden = I18nCatalog::new(Locale::En).text(MsgKey::HudAutoHidden);
+        assert_eq!(stderr.contains(hidden), !visible, "{stderr}");
+    }
 }
 
 #[cfg(unix)]
@@ -2594,6 +2889,10 @@ mod terminal_contracts {
             "daemon status",
             "connect codex",
             "connect antigravity",
+            "connect github-copilot",
+            "connect copilot",
+            "disconnect github-copilot",
+            "disconnect copilot",
             "disconnect cursor",
             "disconnect agy",
             "bench --output local",
@@ -2670,6 +2969,7 @@ mod terminal_contracts {
             HostKind::Cursor,
             HostKind::OpenCode,
             HostKind::Antigravity,
+            HostKind::GithubCopilot,
         ] {
             let temp = tempfile::tempdir().unwrap();
             let path = temp.path().join("config");
@@ -2705,6 +3005,18 @@ mod terminal_contracts {
                 assert_eq!(
                     cfg["mcp"]["servers"]["deskdive"],
                     serde_json::json!({"type":"local","command":[program,"mcp"]})
+                );
+                assert_eq!(cfg["env"]["ANTHROPIC_BASE_URL"], "private");
+            } else if host == HostKind::GithubCopilot {
+                let cfg: serde_json::Value = serde_json::from_str(&registered).unwrap();
+                assert!(exe.is_absolute());
+                assert_eq!(
+                    cfg["mcpServers"]["deskdive"],
+                    serde_json::json!({"type":"local","command":program,"args":["mcp"],"tools":["*"]})
+                );
+                assert_eq!(
+                    cfg["mcpServers"]["other"],
+                    serde_json::json!({"command":"keep"})
                 );
                 assert_eq!(cfg["env"]["ANTHROPIC_BASE_URL"], "private");
             } else {
@@ -2756,6 +3068,196 @@ mod terminal_contracts {
                 .ends_with(Path::new(".gemini").join("config").join("mcp_config.json"))
         );
     }
+
+    #[test]
+    fn copilot_host_names_parse_to_the_same_host_for_connect_and_disconnect() {
+        for name in ["github-copilot", "copilot"] {
+            for verb in ["connect", "disconnect"] {
+                let cli = Cli::try_parse_from(["deskdive", verb, name]).unwrap();
+                match cli.command {
+                    Some(Command::Connect { host, .. } | Command::Disconnect { host, .. }) => {
+                        assert_eq!(host, HostKind::GithubCopilot, "{verb} {name}");
+                    }
+                    _ => panic!("{verb} {name}: not a host command"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn disconnect_removes_only_the_exact_managed_entry() {
+        let exe = std::env::current_exe().unwrap();
+        let program = exe.to_str().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.json");
+        let disconnect = |host| dispatch_connect(host, None, Some(&path)).unwrap();
+        let managed =
+            serde_json::json!({"type":"local","command":program,"args":["mcp"],"tools":["*"]});
+        let elsewhere = std::env::temp_dir()
+            .join("elsewhere")
+            .join(exe.file_name().unwrap());
+        let variants = [
+            (
+                "tools read",
+                serde_json::json!({"type":"local","command":program,"args":["mcp"],"tools":["read"]}),
+            ),
+            (
+                "tools extra",
+                serde_json::json!({"type":"local","command":program,"args":["mcp"],"tools":["*","x"]}),
+            ),
+            (
+                "env",
+                serde_json::json!({"type":"local","command":program,"args":["mcp"],"tools":["*"],"env":{"K":"v"}}),
+            ),
+            (
+                "args",
+                serde_json::json!({"type":"local","command":program,"args":["mcp","--headless"],"tools":["*"]}),
+            ),
+            (
+                "command",
+                serde_json::json!({"type":"local","command":"/elsewhere/deskdive","args":["mcp"],"tools":["*"]}),
+            ),
+            (
+                "standard shape",
+                serde_json::json!({"command":program,"args":["mcp"]}),
+            ),
+            (
+                "same file name, other directory",
+                serde_json::json!({"type":"local","command":elsewhere.to_str().unwrap(),"args":["mcp"],"tools":["*"]}),
+            ),
+        ];
+        for (label, entry) in variants {
+            let raw = format!(
+                "{{ \"mcpServers\" :  {{\"other\":{{\"command\":\"keep\"}},\"deskdive\": {entry} }} }}\n"
+            );
+            fs::write(&path, &raw).unwrap();
+            assert_eq!(
+                disconnect(HostKind::GithubCopilot),
+                AlreadyDisconnected,
+                "{label}"
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), raw, "{label}");
+            assert_eq!(
+                dispatch_connect(HostKind::GithubCopilot, Some(&exe), Some(&path)).unwrap(),
+                AlreadyConnected,
+                "{label}"
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), raw, "{label}");
+        }
+        let raw = serde_json::json!({"mcpServers":{
+            "a":{"command":"keep"},"deskdive":managed,"b":{"type":"local","command":"x","args":[],"tools":["read"]}}});
+        fs::write(&path, raw.to_string()).unwrap();
+        assert_eq!(disconnect(HostKind::GithubCopilot), Removed);
+        let after: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            after,
+            serde_json::json!({"mcpServers":{"a":raw["mcpServers"]["a"],"b":raw["mcpServers"]["b"]}})
+        );
+    }
+
+    #[test]
+    fn standard_hosts_keep_a_deskdive_entry_with_extra_fields() {
+        let exe = std::env::current_exe().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.json");
+        let raw = serde_json::json!({"mcpServers":{"deskdive":{
+            "command":exe.to_str().unwrap(),"args":["mcp"],"env":{"K":"v"}}}})
+        .to_string();
+        fs::write(&path, &raw).unwrap();
+        assert_eq!(
+            dispatch_connect(HostKind::ClaudeCode, None, Some(&path)).unwrap(),
+            AlreadyDisconnected
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+    }
+
+    #[test]
+    fn json_registration_preserves_bom_and_unmanaged_entries() {
+        use serde_json::{Value, json};
+        #[cfg(unix)]
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.json");
+        let exe = std::env::current_exe().unwrap();
+        let wrapper = temp.path().join(exe.file_name().unwrap());
+        for host in [HostKind::Antigravity, HostKind::OpenCode] {
+            let (mut original, servers, managed, unmanaged) = if host == HostKind::OpenCode {
+                (
+                    json!({"mcp":{"servers":{"other":{"type":"local","command":["custom"]}},"enabled":true}}),
+                    "/mcp/servers",
+                    json!({"type":"local","command":[exe,"mcp"]}),
+                    json!({"type":"local","command":[wrapper,"mcp"]}),
+                )
+            } else {
+                (
+                    json!({"mcpServers":{"other":{"command":"custom","args":["--other"]}}}),
+                    "/mcpServers",
+                    json!({"command":exe,"args":["mcp"]}),
+                    json!({"command":wrapper,"args":["mcp"]}),
+                )
+            };
+            original["env"] =
+                json!({"OPENAI_BASE_URL":"https://example.test/v1","GEMINI_API_KEY":"fixture"});
+            original["label"] = json!("保留\u{feff}文本");
+            let mut registered = original.clone();
+            registered.pointer_mut(servers).unwrap()["deskdive"] = managed;
+            let change =
+                |add: bool| dispatch_connect(host, add.then_some(exe.as_path()), Some(&path));
+
+            for prefix in ["", "\u{feff}"] {
+                fs::write(&path, format!("{prefix}{original}")).unwrap();
+                #[cfg(unix)]
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+                for (add, expected, config) in [
+                    (true, Added, &registered),
+                    (true, AlreadyConnected, &registered),
+                    (false, Removed, &original),
+                    (false, AlreadyDisconnected, &original),
+                ] {
+                    let before = fs::read_to_string(&path).unwrap();
+                    #[cfg(unix)]
+                    let inode = fs::metadata(&path).unwrap().ino();
+                    assert_eq!(change(add).unwrap(), expected);
+                    let saved = fs::read_to_string(&path).unwrap();
+                    assert_eq!(saved.starts_with('\u{feff}'), !prefix.is_empty());
+                    assert_eq!(
+                        serde_json::from_str::<Value>(saved.strip_prefix(prefix).unwrap()).unwrap(),
+                        *config
+                    );
+                    let changed = matches!(expected, Added | Removed);
+                    if !changed {
+                        assert_eq!(saved, before);
+                    }
+                    #[cfg(unix)]
+                    {
+                        let meta = fs::metadata(&path).unwrap();
+                        assert_eq!(meta.mode() & 0o777, 0o640);
+                        assert_eq!(meta.ino() != inode, changed);
+                    }
+                }
+
+                let mut custom = original.clone();
+                custom.pointer_mut(servers).unwrap()["deskdive"] = unmanaged.clone();
+                let raw = format!("{prefix}{custom}");
+                fs::write(&path, &raw).unwrap();
+                assert_eq!(change(true).unwrap(), AlreadyConnected);
+                assert_eq!(change(false).unwrap(), AlreadyDisconnected);
+                assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+            }
+
+            let malformed = "\u{feff}{\n  \"env\": }";
+            fs::write(&path, malformed).unwrap();
+            for add in [true, false] {
+                let error = change(add).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert!(error.to_string().contains("line 2"), "{error}");
+                assert_eq!(fs::read_to_string(&path).unwrap(), malformed);
+            }
+        }
+    }
+
     #[derive(Default)]
     struct Recorder(Mutex<Vec<IpcRequest>>);
     impl DaemonIpc for Recorder {
@@ -3155,14 +3657,7 @@ fn standalone_mcp_discovers_tools_without_model_keys_and_sigint_exits_130() {
         .read_line(&mut line)
         .unwrap();
     let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert!(reply["result"]["tools"].as_array().unwrap().len() >= 6);
-    assert!(
-        reply["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|tool| !tool["name"].as_str().unwrap().contains("record"))
-    );
+    assert_desktop_mcp_tools(&reply);
     assert!(
         Command::new("kill")
             .args(["-INT", &child.id().to_string()])
@@ -3171,5 +3666,399 @@ fn standalone_mcp_discovers_tools_without_model_keys_and_sigint_exits_130() {
             .success()
     );
     assert_eq!(child.wait().unwrap().code(), Some(130));
+    drop(stdin);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn detached_logging_uses_only_the_child_writer_and_sigterm_drains_it() {
+    use std::{
+        fs,
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+    let Some((_display, mut cmd)) = isolated_display() else {
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let run = home.path().join(".config/deskdive/run");
+    let file = run.join("resident.jsonl");
+    let foreground = home.path().join("foreground.jsonl");
+    let start = cmd
+        .env("HOME", home.path())
+        .env_remove("RUST_LOG")
+        .args([
+            "--hud",
+            "auto",
+            "--log",
+            "daemon=debug",
+            "--log-format",
+            "jsonl",
+            "--log-file",
+            "resident.jsonl",
+            "daemon",
+            "start",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(start.status.success(), "{start:?}");
+    let pid = serde_json::from_slice::<serde_json::Value>(&start.stdout).unwrap()["pid"]
+        .as_u64()
+        .unwrap();
+    let command = || {
+        let mut cmd = Command::new(BIN);
+        cmd.env("HOME", home.path()).env_remove("RUST_LOG");
+        cmd
+    };
+    let stderr = fs::read_link(format!("/proc/{pid}/fd/2"));
+    let logs = command()
+        .args(["daemon", "logs", "--json", "--log-file", "resident.jsonl"])
+        .output()
+        .unwrap();
+    let conflict = cmd.output().unwrap();
+    let stop = command()
+        .args(["daemon", "stop", "--json"])
+        .output()
+        .unwrap();
+    assert!(stop.status.success(), "{stop:?}");
+    assert_eq!(stderr.unwrap(), std::path::Path::new("/dev/null"));
+    assert!(!conflict.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&conflict.stdout).unwrap()["detail"]["stage"],
+        "logging"
+    );
+    assert!(!run.join("daemon.log").exists());
+    assert!(logs.status.success() && file.exists());
+    let response: serde_json::Value = serde_json::from_slice(&logs.stdout).unwrap();
+    assert!(response["logs"].as_array().unwrap().iter().any(|line|
+        serde_json::from_str::<serde_json::Value>(line.as_str().unwrap()).unwrap()["fields"]["message"]=="daemon_ready"));
+    let until = Instant::now() + Duration::from_secs(5);
+    while run.join("deskdive.sock").exists() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut child = command()
+        .envs(cmd.get_envs().filter_map(|(k, v)| v.map(|v| (k, v))))
+        .args([
+            "daemon",
+            "run",
+            "--hud",
+            "auto",
+            "--log",
+            "info",
+            "--log-format",
+            "jsonl",
+            "--log-file",
+        ])
+        .arg(&foreground)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(&foreground).is_ok_and(|s| s.contains("daemon_ready")) {
+        if child.try_wait().unwrap().is_some() || Instant::now() > until {
+            let _ = child.kill();
+            panic!("{:?}", child.wait_with_output().unwrap());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        command()
+            .args(["daemon", "status", "--json"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let result = child.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(143), "{result:?}");
+    assert!(result.stdout.is_empty());
+    assert!(!run.join("deskdive.sock").exists());
+    let lock = fs::File::open(foreground.with_extension("jsonl.lock")).unwrap();
+    lock.try_lock().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn tui_interrupt_restores_both_the_wizard_and_live_console() {
+    use std::{process::Stdio, time::Duration};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for configured in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let cfg = home.path().join(".config/deskdive/deskdive.toml");
+        if configured {
+            std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+            std::fs::write(cfg, "version=1\n").unwrap();
+        }
+        let mut child = match tokio::process::Command::new("script")
+            .args([
+                "-qefc",
+                &format!("stty rows 32 cols 100; exec '{BIN}' --log debug --log-file tui.log ui"),
+                "/dev/null",
+            ])
+            .env("TERM", "xterm-256color")
+            .env("HOME", home.path())
+            .env_remove("RUST_LOG")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => panic!("{e}"),
+        };
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let mut output = Vec::new();
+            let mut terminal = child.stdout.take().unwrap();
+            let mut buffer = [0; 4096];
+            while !output.windows(8).any(|w| w == b"\x1b[?1049h") {
+                let n = terminal.read(&mut buffer).await.unwrap();
+                assert_ne!(n, 0, "{}", String::from_utf8_lossy(&output));
+                output.extend_from_slice(&buffer[..n]);
+            }
+            child
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"\x03")
+                .await
+                .unwrap();
+            terminal.read_to_end(&mut output).await.unwrap();
+            assert_eq!(child.wait().await.unwrap().code(), Some(130));
+            assert!(output.windows(8).any(|w| w == b"\x1b[?1049l"));
+            assert!(
+                std::fs::read_to_string(home.path().join(".config/deskdive/run/tui.log"))
+                    .unwrap()
+                    .contains("logging_started")
+            );
+        })
+        .await
+        .unwrap();
+    }
+}
+
+fn copilot(
+    home: &std::path::Path,
+    cwd: &std::path::Path,
+    copilot_home: Option<&str>,
+    args: &[&str],
+) -> std::process::Output {
+    let mut cmd = management(home, args);
+    cmd.current_dir(cwd).env_remove("COPILOT_HOME");
+    if let Some(value) = copilot_home {
+        cmd.env("COPILOT_HOME", value);
+    }
+    cmd.output().unwrap()
+}
+
+fn copilot_entry_of(path: &std::path::Path) -> serde_json::Value {
+    let config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    config["mcpServers"]["deskdive"].clone()
+}
+
+fn is_empty_dir(path: &std::path::Path) -> bool {
+    std::fs::read_dir(path).unwrap().next().is_none()
+}
+
+#[test]
+fn copilot_home_selects_the_config_for_connect_repeat_and_disconnect() {
+    let (home, cwd, ch) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let chs = ch.path().to_str().unwrap();
+    let file = ch.path().join("mcp-config.json");
+    let run = |args: &[&str]| copilot(home.path(), cwd.path(), Some(chs), args);
+
+    let out = run(&["connect", "github-copilot"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let entry = copilot_entry_of(&file);
+    assert_eq!(entry["type"], "local");
+    assert_eq!(entry["args"], serde_json::json!(["mcp"]));
+    assert_eq!(entry["tools"], serde_json::json!(["*"]));
+    assert_eq!(entry.as_object().unwrap().len(), 4);
+    assert!(std::path::Path::new(entry["command"].as_str().unwrap()).is_absolute());
+    let written = std::fs::read_to_string(&file).unwrap();
+
+    let out = run(&["connect", "copilot"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
+
+    let out = run(&["disconnect", "copilot"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(copilot_entry_of(&file).is_null());
+    let out = run(&["disconnect", "github-copilot"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+
+    assert!(!home.path().join(".copilot").exists() && is_empty_dir(cwd.path()));
+}
+
+#[test]
+fn host_config_beats_copilot_home_even_when_it_is_relative() {
+    for copilot_home in [Some("relative/dir"), None, Some("")] {
+        let (home, cwd, other) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let file = other.path().join("explicit.json");
+        let fs = file.to_str().unwrap();
+        let run = |args: &[&str]| copilot(home.path(), cwd.path(), copilot_home, args);
+        let out = run(&["connect", "copilot", "--host-config", fs]);
+        assert_eq!(out.status.code(), Some(0), "{copilot_home:?} {out:?}");
+        assert_eq!(copilot_entry_of(&file)["type"], "local");
+        let out = run(&["disconnect", "copilot", "--host-config", fs]);
+        assert_eq!(out.status.code(), Some(0), "{copilot_home:?} {out:?}");
+        assert!(copilot_entry_of(&file).is_null());
+        assert!(!home.path().join(".copilot").exists() && is_empty_dir(cwd.path()));
+    }
+    let (home, cwd, ch, other) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let file = other.path().join("explicit.json");
+    let out = copilot(
+        home.path(),
+        cwd.path(),
+        ch.path().to_str(),
+        &[
+            "connect",
+            "copilot",
+            "--host-config",
+            file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(file.exists() && is_empty_dir(ch.path()) && !home.path().join(".copilot").exists());
+}
+
+#[test]
+fn blank_copilot_home_falls_back_to_the_default_under_home() {
+    for blank in ["", " ", " \t  "] {
+        let (home, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let file = home.path().join(".copilot").join("mcp-config.json");
+        let run = |args: &[&str]| copilot(home.path(), cwd.path(), Some(blank), args);
+        let out = run(&["connect", "github-copilot"]);
+        assert_eq!(out.status.code(), Some(0), "{blank:?} {out:?}");
+        assert_eq!(copilot_entry_of(&file)["type"], "local", "{blank:?}");
+        let out = run(&["disconnect", "github-copilot"]);
+        assert_eq!(out.status.code(), Some(0), "{blank:?} {out:?}");
+        assert!(copilot_entry_of(&file).is_null(), "{blank:?}");
+        assert!(is_empty_dir(cwd.path()), "{blank:?}");
+    }
+}
+
+#[test]
+fn relative_copilot_home_is_rejected_and_nothing_is_written() {
+    let (home, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let default = home.path().join(".copilot").join("mcp-config.json");
+    let out = copilot(home.path(), cwd.path(), None, &["connect", "copilot"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let connected = std::fs::read_to_string(&default).unwrap();
+
+    for value in ["relative/dir", ".", "./.copilot", "  relative  "] {
+        for verb in ["connect", "disconnect"] {
+            let out = copilot(home.path(), cwd.path(), Some(value), &[verb, "copilot"]);
+            assert!(!out.status.success(), "{verb} {value:?} {out:?}");
+            assert!(out.status.code().is_some(), "{verb} {value:?} {out:?}");
+            assert_eq!(std::fs::read_to_string(&default).unwrap(), connected);
+            assert!(is_empty_dir(cwd.path()), "{verb} {value:?}");
+        }
+    }
+    let (home, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for verb in ["connect", "disconnect"] {
+        let out = copilot(
+            home.path(),
+            cwd.path(),
+            Some("relative/dir"),
+            &[verb, "copilot"],
+        );
+        assert!(!out.status.success(), "{verb} {out:?}");
+        assert!(
+            !home.path().join(".copilot").exists() && is_empty_dir(cwd.path()),
+            "{verb}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn standalone_mcp_exits_cleanly_and_releases_runtime_lock_on_session_stop() {
+    use deskdive::control::{ClaimError, DesktopClaim};
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join(".config").join("deskdive").join("run");
+    let mut child = Command::new(BIN)
+        .args(["mcp", "--headless"])
+        .env("HOME", dir.path())
+        .env_remove("XDG_RUNTIME_DIR")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DESKDIVE_SESSION")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    stdin
+        .write_all(b"{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"tools/list\"}\n")
+        .unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    let list: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert!(list["result"]["tools"].as_array().unwrap().len() >= 6);
+    assert!(matches!(
+        DesktopClaim::try_acquire(&run_dir),
+        Err(ClaimError::Busy(_))
+    ));
+
+    // Send session_stop while keeping stdin open (no EOF).
+    stdin
+        .write_all(
+            b"{\"id\":2,\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"session_stop\",\"arguments\":{}}}\n",
+        )
+        .unwrap();
+    stdin.flush().unwrap();
+    line.clear();
+    stdout.read_line(&mut line).unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["id"], 2);
+    assert_eq!(reply["result"]["structuredContent"]["state"], "terminated");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "standalone `deskdive mcp` hung after session_stop without stdin EOF"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(0));
+    DesktopClaim::try_acquire(&run_dir)
+        .expect("runtime.lock must be released after standalone `deskdive mcp` exits");
     drop(stdin);
 }

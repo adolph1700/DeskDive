@@ -47,7 +47,7 @@ jobs:
             bin: deskdive
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
@@ -55,7 +55,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.target }}
 
@@ -66,13 +66,20 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }} ${{ matrix.features }}
 
+      - name: Verify unpacked binary size (<= 21 MiB)
+        run: |
+          BIN="target/${{ matrix.target }}/release/${{ matrix.bin }}"
+          BYTES=$(wc -c < "$BIN" | tr -d '[:space:]')
+          echo "Unpacked ${{ matrix.target }} binary: ${BYTES} B (limit 22020096 B)"
+          test "$BYTES" -le 22020096
+
       - name: Package Unix archive
         run: |
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/${{ matrix.bin }}"
           tar -czf "${{ matrix.archive }}" LICENSE-MIT LICENSE-APACHE NOTICE THIRD_PARTY_LICENSES -C dist "${{ matrix.bin }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-${{ matrix.target }}
           path: ${{ matrix.archive }}
@@ -87,7 +94,7 @@ jobs:
       SIGNPATH_POLICY: ${{ github.event_name == 'workflow_dispatch' && inputs.signing_policy || 'release-signing' }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
@@ -98,6 +105,13 @@ jobs:
       # No build cache on the Windows signing job for clean reproducible origin-verified builds.
       - name: Build release binary
         run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Verify unpacked binary size (<= 21 MiB)
+        shell: pwsh
+        run: |
+          $bytes = (Get-Item "target/x86_64-pc-windows-msvc/release/deskdive.exe").Length
+          Write-Host "Unpacked x86_64-pc-windows-msvc binary: $bytes B (limit 22020096 B)"
+          if ($bytes -gt 22020096) { exit 1 }
 
       - name: Verify embedded Windows PE version metadata
         id: version
@@ -122,7 +136,7 @@ jobs:
 
       - name: Upload unsigned Windows binary for SignPath
         id: upload-unsigned
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unsigned-x86_64-pc-windows-msvc
           path: target/x86_64-pc-windows-msvc/release/deskdive.exe
@@ -131,7 +145,7 @@ jobs:
 
       - name: Sign Windows binary with SignPath
         id: signpath
-        uses: signpath/github-action-submit-signing-request@v3
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: "6767de92-cf42-42d3-863a-b35697fd0e1c"
@@ -168,6 +182,13 @@ jobs:
             throw "Expected Valid or UnknownError signature for test-signing, got $($sig.Status)"
           }
 
+      - name: Verify signed binary size (<= 21 MiB)
+        shell: pwsh
+        run: |
+          $bytes = (Get-Item "signed/deskdive.exe").Length
+          Write-Host "Signed x86_64-pc-windows-msvc binary: $bytes B (limit 22020096 B)"
+          if ($bytes -gt 22020096) { exit 1 }
+
       - name: Package signed Windows archive
         shell: pwsh
         run: |
@@ -175,7 +196,7 @@ jobs:
           Copy-Item "signed/deskdive.exe" "dist/deskdive.exe"
           Compress-Archive -Path "dist/deskdive.exe", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "THIRD_PARTY_LICENSES" -DestinationPath "deskdive-x86_64-pc-windows-msvc.zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ github.event_name == 'workflow_dispatch' && 'test-signed-x86_64-pc-windows-msvc' || 'release-x86_64-pc-windows-msvc' }}
           path: deskdive-x86_64-pc-windows-msvc.zip
@@ -189,7 +210,7 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
           pattern: release-*
@@ -201,7 +222,7 @@ jobs:
           sha256sum deskdive-* > SHA256SUMS
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: |
             artifacts/deskdive-*

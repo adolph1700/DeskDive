@@ -4,6 +4,14 @@
 # The selected brain receives commands and screen captures.
 version = 1
 
+# Operational logs go to stderr by default, or run/daemon.log for the daemon.
+# Bare filenames use run/. Set max_file_bytes = 0 to disable log files.
+# [logging]
+# level = "warn"
+# format = "text"
+# max_file_bytes = 2097152
+# file = "daemon.log"
+
 # Shared provider with per-role model overrides (no provider-level model forced).
 [providers.shared]
 kind = "deepseek-chat"
@@ -27,6 +35,13 @@ unknown_text_focus = "block"
 interrupt_on_external_input = false
 wayland_monitor = false
 wayland_restore_token = false
+# Optional voice capture timing & wake words (wake_enabled = true requires a
+# loopback speech endpoint such as local Whisper on 127.0.0.1/localhost):
+# wake_enabled = false
+# wake_words = ["Dive"]
+# early_asr_ms = 250      # <= min_silence_ms
+# min_silence_ms = 600    # trailing silence before committing HTTP ASR
+# min_speech_ms = 100     # >= 1; filters brief isolated bursts
 
 [ui]
 locale = "en"

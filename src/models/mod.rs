@@ -20,8 +20,12 @@ pub mod motor;
 pub mod routing;
 pub mod speech;
 pub mod verify;
+pub mod voice_output;
 pub mod wire;
 
+pub use brain::{
+    ContinuationTrigger, ImagePrerequisite, InteractiveCapabilities, NegotiatedSession, UsageScope,
+};
 pub use catalog::{
     BrainPlan, Capabilities as RouteCapabilities, CapabilityRole, Catalog, CredentialRef,
     DecisionPlan, DisclosureTier, Endpoint, EnginePresetId, ExchangeKind, MotorPlan, ResolvedRoute,
@@ -32,15 +36,30 @@ pub use decider::{
     AddressabilityVerdict, ConditionInput, ConditionVerdict, Decider, LocalDecider, NoopDecider,
     RerankInput, RerankVerdict, RiskEscalation, RiskInput, VerifyFramesInput,
 };
+pub use exchange::{
+    ExchangeRef, FrameDelivery, FrameRecipient, FrameView, LifecycleAck, LifecycleCapabilities,
+    LifecycleOperation, PendingVisualContinuation, ResponseBinding,
+};
+pub use voice_output::VoiceOutput;
 
 pub type Input<T> = BoxStream<'static, T>;
 pub type Output<T> = BoxStream<'static, Result<T, ModelError>>;
 
 pub trait Speech: Send + Sync {
+    /// Only a gate downstream of the local Stop detector may opt in.
+    /// A default hint closes forwarding on disconnect or registration change.
+    fn voice_gate_hint(&self, _hint: VoiceGateHint) -> bool {
+        false
+    }
+
     fn open(&self, ctx: Ctx, pcm: Input<Pcm>) -> Output<SpeechEvent>;
 }
 
 pub trait Brain: Send + Sync {
+    fn check_memory_reload(&self) -> Result<(), ModelError> {
+        Ok(())
+    }
+
     fn supports_pointing(&self) -> bool {
         false
     }
@@ -75,6 +94,11 @@ pub trait Motor: Send + Sync {
 
 pub trait Verify: Send + Sync {
     fn assess(&self, ctx: Ctx, check: Check) -> BoxFuture<'static, Result<Verdict, ModelError>>;
+
+    /// Whether a second observation can be evaluated without another model call.
+    fn supports_local_recheck(&self) -> bool {
+        false
+    }
 }
 
 /// Reads the owner's cumulative cost immediately before a paid attempt.
@@ -129,8 +153,8 @@ pub struct TurnAuthority {
     pub turn_id: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ConnectionId(pub u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ConnectionId(#[serde(with = "crate::decimal")] pub u64);
 
 /// Provider call IDs can be reused on another socket or in a later turn.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -149,7 +173,8 @@ pub struct PlaybackKey {
     pub output_id: OutputId,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PlaybackPrecision {
     Confirmed,
     Estimated,
@@ -172,16 +197,47 @@ impl TurnAuthority {
             turn_id: 1,
         }
     }
-
-    pub(crate) fn advance(&mut self) {
-        self.turn_id += 1;
-    }
 }
 
 /// Signed mono samples. Capture uses 16 kHz and playback uses 24 kHz.
 pub type Pcm = Vec<i16>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A companion may only renew forwarding of already captured audio. Apply
+/// this hint to the output of keyword::monitor, never to its microphone input.
+/// Drop the hint on connection loss and start each registration closed.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VoiceGateHint {
+    open_since: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceGateState {
+    Closed,
+    Open,
+    Stale,
+}
+
+impl VoiceGateHint {
+    pub const RENEWAL: Duration = Duration::from_millis(250);
+    pub const MAX_AGE: Duration = Duration::from_secs(1);
+
+    pub fn received(open: bool, now: Instant) -> Self {
+        Self {
+            open_since: open.then_some(now),
+        }
+    }
+
+    pub fn state(self, now: Instant) -> VoiceGateState {
+        match self.open_since {
+            None => VoiceGateState::Closed,
+            Some(at) if now >= at && now - at < Self::MAX_AGE => VoiceGateState::Open,
+            Some(_) => VoiceGateState::Stale,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub enum SpeechEvent {
     Audio(Pcm),
     EmergencyStop,
@@ -191,13 +247,26 @@ pub enum SpeechEvent {
     SpeechEnded,
 }
 
+impl std::fmt::Debug for SpeechEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Audio { .. } => "SpeechEvent::Audio",
+            Self::EmergencyStop { .. } => "SpeechEvent::EmergencyStop",
+            Self::Partial { .. } => "SpeechEvent::Partial",
+            Self::Final { .. } => "SpeechEvent::Final",
+            Self::SpeechStarted { .. } => "SpeechEvent::SpeechStarted",
+            Self::SpeechEnded { .. } => "SpeechEvent::SpeechEnded",
+        })
+    }
+}
+
 // Bound only while opening one controlled microphone. Its raw stop cue must
 // remain pollable even when the owner cannot advance the recognizer stream.
 tokio::task_local! {
     pub(crate) static SPEECH_STOP: tokio::sync::mpsc::Sender<Result<SpeechEvent, ModelError>>;
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum BrainInput {
     /// Owner requests a drain for a mode or memory change. The adapter may
     /// also initiate a drain itself when it reaches an image/context budget.
@@ -227,7 +296,21 @@ pub enum BrainInput {
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+impl std::fmt::Debug for BrainInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::FlushEpoch { .. } => "BrainInput::FlushEpoch",
+            Self::RotateEpoch { .. } => "BrainInput::RotateEpoch",
+            Self::Text { .. } => "BrainInput::Text",
+            Self::Audio { .. } => "BrainInput::Audio",
+            Self::Observation { .. } => "BrainInput::Observation",
+            Self::Pointing { .. } => "BrainInput::Pointing",
+            Self::ToolResult { .. } => "BrainInput::ToolResult",
+        })
+    }
+}
+
+#[derive(Clone, PartialEq)]
 pub enum BrainEvent {
     EpochStarted {
         connection_id: ConnectionId,
@@ -242,6 +325,12 @@ pub enum BrainEvent {
         epoch: brain::PromptEpoch,
         delivery: crate::frame::FrameDelivery,
     },
+    /// Full receipt on an Owner-bound stream. Decorated views carry no grounding evidence.
+    FrameReceipt {
+        epoch: brain::PromptEpoch,
+        delivery: FrameDelivery,
+    },
+    InputTranscript(String),
     TextDelta(String),
     Audio(Pcm),
     Update {
@@ -256,12 +345,137 @@ pub enum BrainEvent {
     Finished,
 }
 
+impl std::fmt::Debug for BrainEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::EpochStarted { .. } => "BrainEvent::EpochStarted",
+            Self::BarrierReady { .. } => "BrainEvent::BarrierReady",
+            Self::FrameDelivery { .. } => "BrainEvent::FrameDelivery",
+            Self::FrameReceipt { .. } => "BrainEvent::FrameReceipt",
+            Self::InputTranscript { .. } => "BrainEvent::InputTranscript",
+            Self::TextDelta { .. } => "BrainEvent::TextDelta",
+            Self::Audio { .. } => "BrainEvent::Audio",
+            Self::Update { .. } => "BrainEvent::Update",
+            Self::ToolWithdrawn { .. } => "BrainEvent::ToolWithdrawn",
+            Self::Interrupted { .. } => "BrainEvent::Interrupted",
+            Self::Finished { .. } => "BrainEvent::Finished",
+        })
+    }
+}
+
 /// A point is already grounded in the source observation.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Target {
     Point(NormPoint),
     Query(String),
+    /// Identifier in the most recent compatible semantic snapshot.
+    Node(u64),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg(target_os = "macos")]
+pub(crate) struct ScopedNativeLabel {
+    pub label: String,
+    pub within: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg(target_os = "macos")]
+pub(crate) struct NativeMenuSelection {
+    pub field: String,
+    pub option: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NativeTextConfirmation {
+    pub label: String,
+    pub text: String,
+}
+
+impl NativeTextConfirmation {
+    pub(crate) const QUERY_PREFIX: &str = "label_after:";
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn is_valid(&self) -> bool {
+        let text = self.text.trim();
+        !self.label.trim().is_empty()
+            && !text.is_empty()
+            && text.chars().count() <= 160
+            && !text.contains(['\r', '\n'])
+    }
+}
+
+impl<'de> Deserialize<'de> for Target {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+            deserializer: D,
+        ) -> Result<Option<T>, D::Error> {
+            T::deserialize(deserializer).map(Some)
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WireTarget {
+            #[serde(default, deserialize_with = "present")]
+            point: Option<NormPoint>,
+            #[serde(default, deserialize_with = "present")]
+            query: Option<String>,
+            #[serde(default, deserialize_with = "present")]
+            node: Option<u64>,
+            #[serde(default, deserialize_with = "present")]
+            x: Option<f64>,
+            #[serde(default, deserialize_with = "present")]
+            y: Option<f64>,
+            #[serde(default, deserialize_with = "present")]
+            label: Option<String>,
+            #[serde(default, deserialize_with = "present")]
+            within: Option<String>,
+        }
+        let wire = WireTarget::deserialize(deserializer)?;
+        match (
+            wire.point,
+            wire.query,
+            wire.node,
+            wire.x,
+            wire.y,
+            wire.label,
+            wire.within,
+        ) {
+            (Some(point), None, None, None, None, None, None) => Ok(Self::Point(point)),
+            (None, Some(query), None, None, None, None, None) => Ok(Self::Query(query)),
+            (None, None, Some(node), None, None, None, None) => Ok(Self::Node(node)),
+            (None, None, None, Some(x), Some(y), None, None) => Ok(Self::Point(NormPoint { x, y })),
+            (None, None, None, None, None, Some(label), within) if !label.trim().is_empty() => {
+                let label = label.trim();
+                match within {
+                    None => Ok(Self::Query(format!("label: {label}"))),
+                    Some(within) if !within.trim().is_empty() => Ok(Self::Query(format!(
+                        "label_in:{}",
+                        serde_json::json!({"label":label,"within":within.trim()})
+                    ))),
+                    _ => Err(serde::de::Error::custom(
+                        "within requires a nonempty row label",
+                    )),
+                }
+            }
+            _ => Err(serde::de::Error::custom(
+                "Expected one target: point, query, node, x and y, or label with optional within",
+            )),
+        }
+    }
+}
+
+impl std::fmt::Debug for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Point { .. } => "Target::Point",
+            Self::Query { .. } => "Target::Query",
+            Self::Node { .. } => "Target::Node",
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -361,6 +575,8 @@ pub enum Verdict {
 
 #[derive(Debug, Error)]
 pub enum ModelError {
+    #[error("Unsupported exchange operation: {0:?}")]
+    Unsupported(LifecycleOperation),
     #[error("Invalid model configuration: {0}")]
     Config(String),
     #[error("{}", crate::ui_copy::ERR_MISSING_ENV.replacen("{}", .variable, 1).replacen("{}", .profile, 1))]
@@ -369,6 +585,16 @@ pub enum ModelError {
     Unavailable(String),
     #[error("Model transport failed: {0}")]
     Transport(String),
+    /// The status comes from the response head, never from a provider string.
+    #[error("Model transport failed: {message}")]
+    Http { status: u16, message: String },
+    #[error("Model transport failed: {message}")]
+    Io {
+        os_error: i32,
+        message: &'static str,
+    },
+    #[error("Invalid model response: {message}")]
+    Rpc { code: i32, message: String },
     #[error("Invalid model response: {0}")]
     Protocol(String),
     #[error("Model deadline exceeded")]
@@ -397,7 +623,7 @@ pub struct Routes {
 }
 
 /// Profiles name a credential source. Resolved key values stay in the adapter.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileConfig {
     pub cache: Option<crate::config::ProviderCacheConfig>,
@@ -405,6 +631,14 @@ pub struct ProfileConfig {
     pub model: Option<String>,
     pub endpoint: Option<String>,
     pub api_key_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_store_false: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict_confirmed_playback: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<crate::models::LifecycleCapabilities>,
     pub thinking: Option<bool>,
     pub reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -436,6 +670,88 @@ pub struct ModelBundle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_capabilities_cannot_authorize_replay_media_or_lifecycle() {
+        let mut caps = InteractiveCapabilities {
+            vision: true,
+            ..Default::default()
+        };
+        assert!(!caps.image_ready(true, true));
+        caps.image_prerequisite = Some(ImagePrerequisite::AudioSent);
+        assert!(!caps.image_ready(false, true));
+        assert!(caps.image_ready(true, false));
+        caps.image_prerequisite = Some(ImagePrerequisite::AudioOrTextSent);
+        assert!(caps.image_ready(false, true));
+        assert!(
+            caps.validate(true, false, PlaybackPrecision::Unknown)
+                .is_err()
+        );
+        assert!(
+            caps.validate(false, true, PlaybackPrecision::Estimated)
+                .is_err()
+        );
+        assert!(
+            caps.validate(false, false, PlaybackPrecision::Unknown)
+                .is_ok()
+        );
+        let body = serde_json::json!({"store": false});
+        assert!(brain::verify_client_replay(&body, true).is_ok());
+        assert!(brain::verify_client_replay(&body, false).is_err());
+        for body in [
+            serde_json::json!({}),
+            serde_json::json!({"store": true}),
+            serde_json::json!({"store": false,"previous_response_id":"old"}),
+        ] {
+            assert!(brain::verify_client_replay(&body, true).is_err());
+        }
+        assert!(matches!(
+            LifecycleCapabilities::default().require(LifecycleOperation::Drain),
+            Err(ModelError::Unsupported(LifecycleOperation::Drain))
+        ));
+    }
+
+    #[test]
+    fn voice_gate_expires_and_playback_requires_the_rendered_key() {
+        use wire::PlaybackReport;
+        let now = Instant::now();
+        assert_eq!(VoiceGateHint::default().state(now), VoiceGateState::Closed);
+        let open = VoiceGateHint::received(true, now);
+        assert_eq!(
+            open.state(now + VoiceGateHint::RENEWAL),
+            VoiceGateState::Open
+        );
+        assert_eq!(
+            open.state(now + VoiceGateHint::MAX_AGE),
+            VoiceGateState::Stale
+        );
+        assert!(!voice_output::eligible(true, true, "final"));
+        let key = PlaybackKey {
+            epoch: brain::history::EpochId(2),
+            output_id: OutputId(8),
+        };
+        let mut position = crate::audio::PlaybackPosition {
+            key,
+            samples: 200,
+            precision: PlaybackPrecision::Unknown,
+        };
+        let caps = InteractiveCapabilities {
+            truncate: true,
+            audio_output: true,
+            ..Default::default()
+        };
+        let report =
+            |p, interrupted| PlaybackReport::from_position(caps, key, Some(p), interrupted);
+        assert_eq!(report(position, true), None);
+        position.precision = PlaybackPrecision::Confirmed;
+        assert_eq!(report(position, false), None);
+        assert_eq!(
+            report(position, true),
+            Some(PlaybackReport::Truncate(position))
+        );
+        position.key.output_id = OutputId(9);
+        assert_eq!(report(position, true), None);
+    }
 
     #[test]
     fn routing_distinguishes_builtin_roles_and_named_profiles() {

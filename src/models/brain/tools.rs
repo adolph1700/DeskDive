@@ -186,7 +186,10 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         ),
         function(
             "action_block",
-            "When blocks are enabled, propose 1 to 3 sequential steps. Use exactly one action per item. A review stops the sequence.",
+            &format!(
+                "When blocks are enabled, propose 1 to {} sequential steps. Use exactly one action per item. A review stops the sequence.",
+                ActionBlock::MAX_STEPS
+            ),
             json!({"steps":{"type":"array","minItems":1,"maxItems":ActionBlock::MAX_STEPS,
                 "items":{"type":"object","additionalProperties":false,"properties":{
                     "move":{"type":"object","properties":{"target":target},"required":["target"]},
@@ -194,6 +197,7 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
                         "button":{"type":"string","enum":["left","middle","right"]},
                         "count":{"type":"integer","minimum":1,"maximum":255}},
                         "required":["target"]},
+                    "drag":{"type":"object","properties":{"from":target,"to":target},"required":["from","to"]},
                     "type_text":{"type":"object","properties":{"text":string},"required":["text"]},
                     "press_key":{"type":"object","properties":{"chord":{"type":"array","items":string,"minItems":1}},"required":["chord"]},
                     "scroll":{"type":"object","properties":{"target":target,"delta":{"type":"integer","minimum":-20,"maximum":20}},"required":["target","delta"]},
@@ -352,7 +356,7 @@ fn check_block_mode(motor: super::MotorMode, steps: &Value) -> Result<(), ToolEr
         return Ok(());
     };
     for step in steps {
-        for name in ["move", "click", "scroll"] {
+        for name in ["move", "click", "drag", "scroll"] {
             if let Some(args) = step.get(name) {
                 check_mode(motor, name, args)?;
             }
@@ -373,7 +377,7 @@ impl ActionBlock {
         let mut steps = Vec::new();
         loop {
             if steps.len() == Self::MAX_STEPS {
-                return Err(invalid("Expected 1 to 3 steps"));
+                return Err(invalid(format!("Expected 1 to {} steps", Self::MAX_STEPS)));
             }
             let (verb, arg) = rest.split_once(' ').ok_or_else(syntax)?;
             let (field, raw) = arg.trim_start().split_once('=').ok_or_else(syntax)?;
@@ -529,44 +533,20 @@ pub(in crate::models) fn checked(
         check_fields(name, &args, chat)?;
         Ok((update, finish))
     };
-    validate().inspect_err(|failure| warn_rejected(name, &args, &failure.error))
+    validate().inspect_err(|failure| warn_rejected(name, &args, failure.code))
 }
 
-// Only declared field names and numbers in numeric fields are safe to show.
-// The schema also bounds recursion and output size regardless of the payload.
-fn sanitized(args: &Value, schema: &Value) -> Value {
-    match args {
-        Value::Object(fields) => {
-            let mut summary = serde_json::Map::new();
-            if let Some(properties) = schema["properties"].as_object() {
-                for (key, property) in properties {
-                    if let Some(value) = fields.get(key) {
-                        summary.insert(key.clone(), sanitized(value, property));
-                    }
-                }
-            }
-            if fields.len() > summary.len() {
-                summary.insert("extra_fields".into(), json!(fields.len() - summary.len()));
-            }
-            Value::Object(summary)
-        }
-        Value::Number(_) if matches!(schema["type"].as_str(), Some("number" | "integer")) => {
-            args.clone()
-        }
-        Value::Number(_) => json!("<number>"),
-        Value::String(_) => json!("<string>"),
-        Value::Array(items) => json!({"items":items.len()}),
-        Value::Bool(_) | Value::Null => args.clone(),
-    }
-}
-
-pub(in crate::models) fn warn_rejected(name: &str, args: &Value, error: &ModelError) {
-    let tool = schema(name).unwrap_or(&Value::Null);
+fn warn_rejected(name: &str, args: &Value, tool_code: &'static str) {
+    let category = if schema(name).is_some() {
+        "desktop"
+    } else {
+        "unknown"
+    };
     tracing::warn!(
-        tool = tool["name"].as_str().unwrap_or("<unknown>"),
-        reason = %error,
-        args = %sanitized(args, &tool["parameters"]),
-        "Rejected desktop tool call"
+        category,
+        tool_code,
+        field_count = args.as_object().map_or(0, |a| a.len()),
+        "tool_rejected"
     );
 }
 
@@ -735,7 +715,7 @@ fn normalize_block_targets(steps: &mut Value, allow_strings: bool) -> Result<(),
         return Ok(());
     };
     for step in steps {
-        for name in ["move", "click", "scroll"] {
+        for name in ["move", "click", "drag", "scroll"] {
             if let Some(args) = step.get_mut(name) {
                 normalize_action_targets(name, args, allow_strings)?;
             }
@@ -760,7 +740,12 @@ fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
             normalize_block_targets(&mut steps, true)?;
             return serde_json::from_value(steps)
                 .map(Update::Block)
-                .map_err(|_| invalid("Expected 1 to 3 complete action steps"));
+                .map_err(|_| {
+                    invalid(format!(
+                        "Expected 1 to {} complete action steps",
+                        ActionBlock::MAX_STEPS
+                    ))
+                });
         }
         "annotate" => {
             let shapes = match args.get("shapes") {
@@ -1083,16 +1068,13 @@ mod tests {
             )
             .is_err()
         );
+        let step = json!({"type_text":{"text":"example"}});
+        let oversized = vec![step; ActionBlock::MAX_STEPS + 1];
         assert!(
             checked(
                 super::super::MotorMode::Grounded,
                 "action_block",
-                json!({"steps":[
-                    {"type_text":{"text":"1"}},
-                    {"type_text":{"text":"2"}},
-                    {"type_text":{"text":"3"}},
-                    {"type_text":{"text":"4"}}
-                ]}),
+                json!({"steps":oversized}),
                 true,
             )
             .is_err()

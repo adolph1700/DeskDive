@@ -47,7 +47,7 @@ DeskDive 为任意大模型或现有 Coding Agent 提供低延迟截屏、键鼠
 将下面这段指令发给 Claude Code、Codex、OpenCode 或 Cursor（也可先执行 `npx skills add lymvista/DeskDive` 安装技能）：
 
 ```text
-Read https://raw.githubusercontent.com/lymvista/DeskDive/main/skills/deskdive/SKILL.md and set up DeskDive for me. Install the binary, run `deskdive doctor --json`, and register it with `deskdive connect <claude-code|codex|opencode|cursor|antigravity>` without changing existing providers or environment variables.
+Read https://raw.githubusercontent.com/lymvista/DeskDive/main/skills/deskdive/SKILL.md and set up DeskDive for me. Install the binary, run `deskdive doctor --json`, and register it with `deskdive connect <claude-code|codex|opencode|cursor|antigravity|github-copilot>` without changing existing providers or environment variables.
 ```
 
 ### 直接安装
@@ -91,7 +91,7 @@ irm https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.ps1
 | 使用方式 | 起始命令 | 功能说明 |
 | --- | --- | --- |
 | **独立运行** | `deskdive ui`<br>`deskdive run --text-only` | 首次三步配置向导、8 种界面语言（含德语、俄语）、四视图终端控制台（实时、模型、记录、系统），支持可选本地录屏及语音/文本控制桌面。 |
-| **接入 Coding Agent (MCP)** | `deskdive connect claude-code`<br><sub>也支持 `codex`、`opencode`、`cursor`、`antigravity`</sub> | 注册 `deskdive mcp` 且不改动现有提供商配置，提供 6 个工具：`desktop_observe`、`desktop_act`、`overlay_annotate`、`session_status`、`session_resume`、`session_stop`。 |
+| **接入 Coding Agent (MCP)** | `deskdive connect claude-code`<br><sub>也支持 `codex`、`opencode`、`cursor`、`antigravity`、`github-copilot`</sub> | 注册 `deskdive mcp` 且不改动现有提供商配置，提供 6 个工具：`desktop_observe`、`desktop_act`、`overlay_annotate`、`session_status`、`session_resume`、`session_stop`。 |
 | **CLI 与本地 ACP** | `deskdive doctor --json`<br>`deskdive uplink list` | 19 个支持 `--json` 的子命令（`provider`、`credential`、`daemon`、`session`、`record`、`memory`、`usage`、`history`），支持接入本机 `qwen`、`gemini`、`claude-agent-acp`、`codex-acp`、`qodercli`。 |
 
 详细命令与示例见 [docs/cli-and-tui.md](docs/cli-and-tui.md) 和 [docs/configuration.md](docs/configuration.md)。未配置 API Key 时也可以直接运行 `deskdive doctor --json` 或 `deskdive self-check` 检查本机环境。

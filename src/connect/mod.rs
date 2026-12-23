@@ -1,10 +1,10 @@
 //! Host-specific DeskDive MCP registration.
-use serde_json::{Value, json};
-use std::{
-    fs, io,
-    io::Write,
-    path::{Path, PathBuf},
-};
+pub mod descriptor;
+#[cfg(test)]
+mod tests;
+
+use serde_json::{Map, Value, json};
+use std::{fs, io, io::Write, path::Path};
 use toml_edit::{DocumentMut, Item, Table};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -17,6 +17,8 @@ pub enum HostKind {
     Cursor,
     #[value(alias = "agy")]
     Antigravity,
+    #[value(name = "github-copilot", alias = "copilot")]
+    GithubCopilot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -28,19 +30,6 @@ pub enum ConnectOutcome {
     AlreadyDisconnected,
 }
 
-impl HostKind {
-    pub fn default_path(self) -> io::Result<PathBuf> {
-        Ok(std::env::home_dir()
-            .ok_or_else(|| io::Error::other("home directory unavailable"))?
-            .join(match self {
-                Self::ClaudeCode => ".claude.json",
-                Self::Codex => ".codex/config.toml",
-                Self::OpenCode => ".config/opencode/opencode.json",
-                Self::Cursor => ".cursor/mcp.json",
-                Self::Antigravity => ".gemini/config/mcp_config.json",
-            }))
-    }
-}
 pub fn connect(
     host: HostKind,
     binary_path: &Path,
@@ -59,22 +48,13 @@ pub fn disconnect(
     update(host, None, config_path_override)
 }
 fn update(host: HostKind, binary: Option<&str>, path: Option<&Path>) -> io::Result<ConnectOutcome> {
-    let path = match path {
-        Some(p) => p.to_owned(),
-        None => host.default_path()?,
-    };
+    let path = host.config_path(path)?;
     let original = match fs::read_to_string(&path) {
         Ok(s) => Some(s),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    let next = match host {
-        HostKind::Codex => edit_toml(original.as_deref().unwrap_or(""), binary)?,
-        HostKind::OpenCode => edit_opencode_json(original.as_deref().unwrap_or("{}"), binary)?,
-        HostKind::ClaudeCode | HostKind::Cursor | HostKind::Antigravity => {
-            edit_json(original.as_deref().unwrap_or("{}"), "mcpServers", binary)?
-        }
-    };
+    let next = descriptor::edit(host, original.as_deref(), binary)?;
     let Some(next) = next else {
         return Ok(if binary.is_some() {
             ConnectOutcome::AlreadyConnected
@@ -130,6 +110,49 @@ fn is_managed_standard(entry: &Value) -> bool {
     })
 }
 
+fn copilot_entry(command: &str) -> Value {
+    json!({"type":"local","command":command,"args":["mcp"],"tools":["*"]})
+}
+
+fn is_managed_copilot(entry: &Value) -> bool {
+    entry.as_object().is_some_and(|obj| {
+        obj.len() == 4
+            && obj.get("type") == Some(&json!("local"))
+            && obj
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(our_executable)
+            && obj.get("args") == Some(&json!(["mcp"]))
+            && obj.get("tools") == Some(&json!(["*"]))
+    })
+}
+
+/// Precedence: explicit host config, then an absolute `COPILOT_HOME`
+/// (blank counts as unset), then `~/.copilot`.
+fn copilot_config_path(
+    host_config: Option<&Path>,
+    copilot_home: Option<&std::ffi::OsStr>,
+    home: Option<&Path>,
+) -> io::Result<std::path::PathBuf> {
+    if let Some(p) = host_config {
+        return Ok(p.to_owned());
+    }
+    if let Some(h) = copilot_home.filter(|h| h.to_str().is_none_or(|s| !s.trim().is_empty())) {
+        let h = Path::new(h);
+        return if h.is_absolute() {
+            Ok(h.join("mcp-config.json"))
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "COPILOT_HOME must be an absolute path",
+            ))
+        };
+    }
+    Ok(home
+        .ok_or_else(|| io::Error::other("home directory unavailable"))?
+        .join(".copilot/mcp-config.json"))
+}
+
 fn is_managed_opencode(entry: &Value) -> bool {
     entry.as_object().is_some_and(|obj| {
         obj.len() == 2
@@ -158,9 +181,45 @@ fn is_managed_toml(item: &Item) -> bool {
     })
 }
 
-fn edit_json(raw: &str, key: &str, binary: Option<&str>) -> io::Result<Option<String>> {
-    let mut root: Value = serde_json::from_str(raw)?;
+fn edit_json(
+    raw: &str,
+    binary: Option<&str>,
+    edit: fn(&mut Map<String, Value>, Option<&str>) -> io::Result<bool>,
+) -> io::Result<Option<String>> {
+    let without_bom = raw.strip_prefix('\u{feff}');
+    let mut root: Value = serde_json::from_str(without_bom.unwrap_or(raw))?;
     let map = root.as_object_mut().ok_or(io::ErrorKind::InvalidData)?;
+    if !edit(map, binary)? {
+        return Ok(None);
+    }
+    let mut next = serde_json::to_string_pretty(&root)?;
+    if without_bom.is_some() {
+        next.insert(0, '\u{feff}');
+    }
+    next.push('\n');
+    Ok(Some(next))
+}
+
+fn edit_standard_json(map: &mut Map<String, Value>, binary: Option<&str>) -> io::Result<bool> {
+    edit_mcp_servers(
+        map,
+        binary,
+        |command| json!({"command":command,"args":["mcp"]}),
+        is_managed_standard,
+    )
+}
+
+fn edit_copilot_json(map: &mut Map<String, Value>, binary: Option<&str>) -> io::Result<bool> {
+    edit_mcp_servers(map, binary, copilot_entry, is_managed_copilot)
+}
+
+fn edit_mcp_servers(
+    map: &mut Map<String, Value>,
+    binary: Option<&str>,
+    entry: fn(&str) -> Value,
+    managed: fn(&Value) -> bool,
+) -> io::Result<bool> {
+    let key = "mcpServers";
     if let Some(command) = binary {
         let servers = map
             .entry(key)
@@ -168,27 +227,25 @@ fn edit_json(raw: &str, key: &str, binary: Option<&str>) -> io::Result<Option<St
             .as_object_mut()
             .ok_or(io::ErrorKind::InvalidData)?;
         if servers.contains_key("deskdive") {
-            return Ok(None);
+            return Ok(false);
         }
-        servers.insert("deskdive".into(), json!({"command":command,"args":["mcp"]}));
+        servers.insert("deskdive".into(), entry(command));
     } else {
         let Some(servers) = map.get_mut(key).and_then(Value::as_object_mut) else {
-            return Ok(None);
+            return Ok(false);
         };
-        if !servers.get("deskdive").is_some_and(is_managed_standard) {
-            return Ok(None);
+        if !servers.get("deskdive").is_some_and(managed) {
+            return Ok(false);
         }
         servers.remove("deskdive");
         if servers.is_empty() {
             map.remove(key);
         }
     }
-    Ok(Some(serde_json::to_string_pretty(&root)? + "\n"))
+    Ok(true)
 }
 
-fn edit_opencode_json(raw: &str, binary: Option<&str>) -> io::Result<Option<String>> {
-    let mut root: Value = serde_json::from_str(raw)?;
-    let map = root.as_object_mut().ok_or(io::ErrorKind::InvalidData)?;
+fn edit_opencode_json(map: &mut Map<String, Value>, binary: Option<&str>) -> io::Result<bool> {
     if let Some(command) = binary {
         let mcp = map
             .entry("mcp")
@@ -201,7 +258,7 @@ fn edit_opencode_json(raw: &str, binary: Option<&str>) -> io::Result<Option<Stri
             .as_object_mut()
             .ok_or(io::ErrorKind::InvalidData)?;
         if servers.contains_key("deskdive") {
-            return Ok(None);
+            return Ok(false);
         }
         servers.insert(
             "deskdive".into(),
@@ -209,13 +266,13 @@ fn edit_opencode_json(raw: &str, binary: Option<&str>) -> io::Result<Option<Stri
         );
     } else {
         let Some(mcp) = map.get_mut("mcp").and_then(Value::as_object_mut) else {
-            return Ok(None);
+            return Ok(false);
         };
         let Some(servers) = mcp.get_mut("servers").and_then(Value::as_object_mut) else {
-            return Ok(None);
+            return Ok(false);
         };
         if !servers.get("deskdive").is_some_and(is_managed_opencode) {
-            return Ok(None);
+            return Ok(false);
         }
         servers.remove("deskdive");
         if servers.is_empty() {
@@ -225,7 +282,7 @@ fn edit_opencode_json(raw: &str, binary: Option<&str>) -> io::Result<Option<Stri
             map.remove("mcp");
         }
     }
-    Ok(Some(serde_json::to_string_pretty(&root)? + "\n"))
+    Ok(true)
 }
 
 fn edit_toml(raw: &str, binary: Option<&str>) -> io::Result<Option<String>> {

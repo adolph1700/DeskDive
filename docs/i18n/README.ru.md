@@ -47,7 +47,7 @@ DeskDive дает любой ИИ-модели (или вашему текуще
 Вставьте этот запрос в Claude Code, Codex, OpenCode или Cursor (либо добавьте навык командой `npx skills add lymvista/DeskDive`):
 
 ```text
-Read https://raw.githubusercontent.com/lymvista/DeskDive/main/skills/deskdive/SKILL.md and set up DeskDive for me. Install the binary, run `deskdive doctor --json`, and register it with `deskdive connect <claude-code|codex|opencode|cursor|antigravity>` without changing existing providers or environment variables.
+Read https://raw.githubusercontent.com/lymvista/DeskDive/main/skills/deskdive/SKILL.md and set up DeskDive for me. Install the binary, run `deskdive doctor --json`, and register it with `deskdive connect <claude-code|codex|opencode|cursor|antigravity|github-copilot>` without changing existing providers or environment variables.
 ```
 
 ### Прямая установка
@@ -91,7 +91,7 @@ irm https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.ps1
 | Режим | Команда запуска | Описание |
 | --- | --- | --- |
 | **Автономный** | `deskdive ui`<br>`deskdive run --text-only` | Мастер настройки из 3 шагов, 8 языков интерфейса (включая немецкий и русский), консольный интерфейс из 4 экранов (`Live`, `Models`, `Activity`, `System`), опциональная локальная запись экрана, голосовые и текстовые сессии. |
-| **MCP для агентов** | `deskdive connect claude-code`<br><sub>Также: `codex`, `opencode`, `cursor`, `antigravity`</sub> | Регистрирует `deskdive mcp` без изменения текущих провайдеров (6 инструментов: `desktop_observe`, `desktop_act`, `overlay_annotate`, `session_status`, `session_resume`, `session_stop`). |
+| **MCP для агентов** | `deskdive connect claude-code`<br><sub>Также: `codex`, `opencode`, `cursor`, `antigravity`, `github-copilot`</sub> | Регистрирует `deskdive mcp` без изменения текущих провайдеров (6 инструментов: `desktop_observe`, `desktop_act`, `overlay_annotate`, `session_status`, `session_resume`, `session_stop`). |
 | **CLI и локальный ACP** | `deskdive doctor --json`<br>`deskdive uplink list` | 19 команд с `--json` (`provider`, `credential`, `daemon`, `session`, `record`, `memory`, `usage`, `history`) и локальные ACP-каналы для `qwen`, `gemini`, `claude-agent-acp`, `codex-acp` и `qodercli`. |
 
 Подробные примеры находятся в [docs/cli-and-tui.md](../../docs/cli-and-tui.md) и [docs/configuration.md](../../docs/configuration.md). Для проверки системы без API-ключей выполните `deskdive doctor --json` или `deskdive self-check`.

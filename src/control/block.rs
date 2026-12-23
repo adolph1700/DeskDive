@@ -12,7 +12,7 @@ use crate::{desktop::MouseButton, models::Target, overlay::PreviewGeometry};
 pub struct ActionBlock(Vec<ActionBlockStep>);
 
 impl ActionBlock {
-    pub const MAX_STEPS: usize = 3;
+    pub const MAX_STEPS: usize = 32;
 
     pub fn new(steps: Vec<ActionBlockStep>) -> Result<Self, ControlError> {
         let block = Self(steps);
@@ -58,10 +58,15 @@ pub enum ActionBlockStep {
         #[serde(default = "default_click_count")]
         count: u8,
     },
+    Drag {
+        from: Target,
+        to: Target,
+    },
     TypeText {
         text: String,
     },
     PressKey {
+        #[serde(deserialize_with = "super::deserialize_chord")]
         chord: Vec<String>,
     },
     Scroll {
@@ -86,6 +91,7 @@ impl From<ActionBlockStep> for Action {
                 button,
                 count,
             },
+            ActionBlockStep::Drag { from, to } => Self::Drag { from, to },
             ActionBlockStep::TypeText { text } => Self::Text(text),
             ActionBlockStep::PressKey { chord } => Self::Key { chord },
             ActionBlockStep::Scroll { target, delta } => Self::Scroll { target, delta },
@@ -136,6 +142,10 @@ impl BlockRun {
             },
             super::Update::Ready(first.into()),
         )
+    }
+
+    pub fn index(&self) -> u8 {
+        (self.total - self.remaining.len() - 1) as u8
     }
 
     pub fn observation_id(&self) -> Option<u64> {

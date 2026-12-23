@@ -346,6 +346,7 @@ fn sensitive(text: &str) -> bool {
 
 fn risky(input: &RiskInput) -> bool {
     let target_risk = |target: &Target| match target {
+        Target::Node(_) => false, // Owner checks the protected flag and label before admission.
         Target::Query(q) => q.trim().is_empty() || sensitive(q),
         Target::Point(p) => !(0.0..=1.0).contains(&p.x) || !(0.0..=1.0).contains(&p.y),
     };
@@ -376,11 +377,49 @@ fn risky(input: &RiskInput) -> bool {
         Update::Ready(Action::Text(text)) => sensitive(text),
         Update::Block(block) => match block.steps() {
             [ActionBlockStep::Click { target, .. }] => target_risk(target) || blank(),
+            [ActionBlockStep::Drag { from, to }] => target_risk(from) || target_risk(to) || blank(),
             [ActionBlockStep::PressKey { chord }] => chord.iter().any(|key| sensitive(key)),
             [ActionBlockStep::TypeText { text }] => sensitive(text),
             [_] => false,
             _ => true,
         },
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{desktop::MouseButton, models::NativeTextConfirmation};
+
+    #[test]
+    fn verified_label_encoding_preserves_risk_checks() {
+        for (label, text, expected) in [
+            ("Apply", "Preferences updated", false),
+            ("Delete entry", "Done", true),
+            ("Apply", "Confirm payment", true),
+        ] {
+            let confirmation = NativeTextConfirmation {
+                label: label.into(),
+                text: text.into(),
+            };
+            let target = Target::Query(format!(
+                "{}{}",
+                NativeTextConfirmation::QUERY_PREFIX,
+                serde_json::json!(confirmation)
+            ));
+            let update = Update::Ready(Action::Click {
+                target,
+                button: MouseButton::Left,
+                count: 1,
+            });
+            assert_eq!(
+                risky(&RiskInput {
+                    update,
+                    frame: None
+                }),
+                expected
+            );
+        }
     }
 }

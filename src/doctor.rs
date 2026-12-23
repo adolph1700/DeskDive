@@ -306,9 +306,55 @@ fn remote_desktop(report: &mut Report, types: Option<u32>) {
     );
 }
 
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+fn wayland_input_monitor(
+    report: &mut Report,
+    enabled: bool,
+    probe: impl FnOnce() -> io::Result<usize>,
+) {
+    if !enabled {
+        report.check(
+            "Wayland input monitor",
+            true,
+            "disabled (opt-in via [control] wayland_monitor = true)",
+            "",
+        );
+        return;
+    }
+    match probe() {
+        Ok(count) => {
+            let noun = if count == 1 { "device" } else { "devices" };
+            report.check(
+                "Wayland input monitor",
+                true,
+                format!("{count} readable evdev {noun} (verified Escape key, read-only probe)"),
+                "",
+            );
+        }
+        Err(err) => {
+            let fix = if err.kind() == io::ErrorKind::PermissionDenied {
+                "grant read access to /dev/input/event* (for example, add your user to the input group or configure a local udev ACL) for [control] wayland_monitor = true"
+            } else {
+                "attach a physical keyboard readable under /dev/input/event* or set [control] wayland_monitor = false"
+            };
+            report.check(
+                "Wayland input monitor",
+                false,
+                format!("Wayland evdev: {err}"),
+                fix,
+            );
+        }
+    }
+}
+
 /// Probe the overlay independently, even if capture needs additional tools.
 #[cfg(target_os = "linux")]
-async fn wayland_display(report: &mut Report, request: CaptureRequest) -> Result<(), super::Error> {
+async fn wayland_display(
+    report: &mut Report,
+    request: CaptureRequest,
+    exclusions: &[String],
+    _wayland_monitor: bool,
+) -> Result<(), super::Error> {
     use deskdive::session::Session;
     report.check(
         DoctorCheckInputInjection,
@@ -325,6 +371,11 @@ async fn wayland_display(report: &mut Report, request: CaptureRequest) -> Result
         remote_desktop(
             report,
             deskdive::diagnostics::remote_desktop_device_types().await,
+        );
+        wayland_input_monitor(
+            report,
+            _wayland_monitor,
+            deskdive::desktop::wayland::probe_evdev_monitor,
         );
         let shell = deskdive::desktop::wayland::has_layer_shell();
         let detail = match shell {
@@ -386,6 +437,7 @@ async fn wayland_display(report: &mut Report, request: CaptureRequest) -> Result
             return Ok(());
         }
     };
+    desktop.configure_exclusions(exclusions)?;
     let obs = match desktop.observe(request).await {
         Ok(obs) => obs,
         Err(e) => {
@@ -431,6 +483,8 @@ async fn display(
     report: &mut Report,
     hud: overlay::HudOptions,
     request: CaptureRequest,
+    exclusions: &[String],
+    _wayland_monitor: bool,
 ) -> Result<(), super::Error> {
     #[cfg(target_os = "linux")]
     let (desktop, xwayland) = {
@@ -485,7 +539,7 @@ async fn display(
                     report.check(DoctorCheckDisplayControl, true, note, "");
                 }
                 if control.backend == Session::Wayland {
-                    return wayland_display(report, request).await;
+                    return wayland_display(report, request, exclusions, _wayland_monitor).await;
                 }
                 session == Session::Wayland && control.backend == Session::X11
             }
@@ -510,6 +564,7 @@ async fn display(
     };
     #[cfg(not(target_os = "linux"))]
     let (desktop, xwayland) = (deskdive::desktop::platform_desktop()?, false);
+    desktop.configure_exclusions(exclusions)?;
     let caps = desktop.capabilities();
     let monitoring = caps.physical_input_monitoring
         && !matches!(
@@ -835,7 +890,15 @@ pub async fn run_with_options(
         monitor_id: config.control.monitor_id.clone(),
         ..Default::default()
     };
-    if let Err(e) = display(&mut report, hud, request).await {
+    if let Err(e) = display(
+        &mut report,
+        hud,
+        request,
+        &config.privacy.excluded_apps,
+        config.control.wayland_monitor,
+    )
+    .await
+    {
         let message = e.to_string();
         let fix = desktop_error_fix(&message);
         report.check(DoctorCheckDesktop, false, message, fix);
@@ -992,6 +1055,75 @@ mod tests {
             assert_eq!(json["detail"], english);
             assert_eq!(json["ok"], types.is_some());
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    #[test]
+    fn wayland_input_monitor_skips_probe_when_disabled_and_reports_readiness() {
+        use super::{Report, io, wayland_input_monitor};
+
+        let mut report = Report::default();
+        wayland_input_monitor(&mut report, false, || {
+            panic!("disabled wayland_monitor must not touch /dev/input")
+        });
+        let [disabled] = report.0.as_slice() else {
+            panic!("expected one check")
+        };
+        let json = serde_json::to_value(disabled).unwrap();
+        assert_eq!(json["name"], "Wayland input monitor");
+        assert_eq!(json["ok"], true);
+        assert!(
+            json["detail"]
+                .as_str()
+                .unwrap()
+                .contains("wayland_monitor = true")
+        );
+        assert!(json["fix"].is_null());
+
+        for (count, expected_word) in [
+            (1, "1 readable evdev device "),
+            (8, "8 readable evdev devices "),
+        ] {
+            let mut report = Report::default();
+            wayland_input_monitor(&mut report, true, || Ok(count));
+            let json = serde_json::to_value(&report.0[0]).unwrap();
+            assert_eq!(json["ok"], true);
+            assert!(json["detail"].as_str().unwrap().contains(expected_word));
+            assert!(json["fix"].is_null());
+        }
+
+        let mut report = Report::default();
+        wayland_input_monitor(&mut report, true, || {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        });
+        let json = serde_json::to_value(&report.0[0]).unwrap();
+        assert_eq!(json["ok"], false);
+        assert!(
+            json["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("Wayland evdev:")
+        );
+        assert!(json["fix"].as_str().unwrap().contains("input group"));
+
+        let mut report = Report::default();
+        wayland_input_monitor(&mut report, true, || {
+            Err(io::Error::other("no verified evdev Escape key"))
+        });
+        let json = serde_json::to_value(&report.0[0]).unwrap();
+        assert_eq!(json["ok"], false);
+        assert!(
+            json["detail"]
+                .as_str()
+                .unwrap()
+                .contains("no verified evdev Escape key")
+        );
+        assert!(
+            json["fix"]
+                .as_str()
+                .unwrap()
+                .contains("wayland_monitor = false")
+        );
     }
 
     #[test]

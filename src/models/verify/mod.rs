@@ -66,6 +66,10 @@ impl Verify for Os {
         let roi = self.0;
         Box::pin(async move { cancellable(&ctx, async { Ok(evaluate(&check, roi)) }).await })
     }
+
+    fn supports_local_recheck(&self) -> bool {
+        true
+    }
 }
 
 fn verdict(matches: bool, yes: &str, no: &str) -> Verdict {

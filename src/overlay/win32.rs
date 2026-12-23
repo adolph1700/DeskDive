@@ -226,13 +226,18 @@ struct Layer {
 
 impl Layer {
     fn new(style: WINDOW_STYLE) -> Result<Self, OverlayError> {
+        Self::create(style, false)
+    }
+
+    fn create(style: WINDOW_STYLE, protect_first: bool) -> Result<Self, OverlayError> {
+        let base = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_TRANSPARENT;
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_LAYERED
-                    | WS_EX_NOACTIVATE
-                    | WS_EX_TOOLWINDOW
-                    | WS_EX_TOPMOST
-                    | WS_EX_TRANSPARENT,
+                if protect_first {
+                    base
+                } else {
+                    base | WS_EX_LAYERED
+                },
                 CLASS,
                 null(),
                 WS_POPUP | style,
@@ -251,11 +256,35 @@ impl Layer {
                 io::Error::last_os_error().to_string(),
             ));
         }
-        Ok(Self {
+        let layer = Self {
             hwnd,
             dib: None,
             bounds: None,
-        })
+        };
+        // Windows 10 can report ERROR_NOT_ENOUGH_MEMORY (8) for
+        // WDA on a pre-layered popup. Set it on the still-hidden plain
+        // popup first. The actual layered surface still needs pixel proof.
+        if protect_first {
+            unsafe {
+                if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
+                    return Err(backend(io::Error::last_os_error()));
+                }
+                SetLastError(0);
+                if SetWindowLongW(hwnd, GWL_EXSTYLE, (base | WS_EX_LAYERED) as i32) == 0
+                    && GetLastError() != 0
+                {
+                    return Err(backend(io::Error::last_os_error()));
+                }
+                if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_LAYERED == 0
+                    || !capture_excluded(hwnd)
+                {
+                    return Err(OverlayError::Unavailable(
+                        "Layer affinity not retained".into(),
+                    ));
+                }
+            }
+        }
+        Ok(layer)
     }
 
     fn passthrough(&self, pass: bool) -> ResultOf<()> {
@@ -438,6 +467,58 @@ fn verify_exclusion(mut layers: [&mut Layer; 3]) -> ResultOf<bool> {
     Ok(verified && observed? == before)
 }
 
+// Retry only a complete affinity failure. A mixed readback or failed pixel
+// probe must stay on the original hide path. Publish all three HWNDs together.
+fn retry_unprotected<T>(
+    original: T,
+    initial: Exclusion,
+    retry: impl FnOnce() -> ResultOf<T>,
+) -> (T, Exclusion) {
+    if initial == Exclusion::None
+        && let Ok(verified) = retry()
+    {
+        return (verified, Exclusion::All);
+    }
+    (original, initial)
+}
+
+// Never trust WDA readback alone. Establish a non-black positive control
+// underneath the three candidate layers. A black mask must not pass as
+// transparent even on a completely black desktop.
+fn protected_layers() -> ResultOf<(Layer, Layer, Layer)> {
+    let _guard = reserve_clean_capture().map_err(backend)?;
+    let area = Rect {
+        x: 0,
+        y: 0,
+        width: 3,
+        height: 1,
+    };
+    let mut backing = Layer::new(WS_DISABLED)?;
+    let mut marker = Pixmap::new(3, 1).unwrap();
+    marker
+        .data_mut()
+        .copy_from_slice(&[37, 157, 211, 255, 214, 127, 61, 255, 93, 204, 43, 255]);
+    backing.draw(&marker, area, None)?;
+    unsafe { ShowWindow(backing.hwnd, SW_SHOWNOACTIVATE) };
+    flush()?;
+    if Dib::capture(area).map_err(backend)?.as_raw().as_slice() != marker.data() {
+        return Err(OverlayError::Unavailable(
+            "HUD control pixels not visible".into(),
+        ));
+    }
+    let mut canvas = Layer::create(WS_DISABLED, true)?;
+    let mut pill = Layer::create(0, true)?;
+    let mut panel = Layer::create(0, true)?;
+    if !verify_exclusion([&mut canvas, &mut pill, &mut panel])?
+        || Dib::capture(area).map_err(backend)?.as_raw().as_slice() != marker.data()
+    {
+        return Err(OverlayError::Unavailable("HUD pixels not excluded".into()));
+    }
+    drop(backing);
+    flush()?;
+    Ok((canvas, pill, panel))
+}
+
 pub(super) struct Windows {
     canvas: Layer,
     passive: Option<Layer>,
@@ -473,15 +554,17 @@ impl Windows {
         let mut canvas = Layer::new(WS_DISABLED)?;
         let mut pill = Layer::new(0)?;
         let mut panel = Layer::new(0)?;
+        let exclusion = Exclusion::verify(
+            [canvas.hwnd, pill.hwnd, panel.hwnd].map(exclude_from_capture),
+            || verify_exclusion([&mut canvas, &mut pill, &mut panel]).unwrap_or(false),
+        );
+        let ((canvas, pill, panel), exclusion) =
+            retry_unprotected((canvas, pill, panel), exclusion, protected_layers);
         for hwnd in [pill.hwnd, panel.hwnd] {
             if unsafe { SetPropW(hwnd, PILL_PROPERTY, hwnd) } == 0 {
                 return Err(backend(io::Error::last_os_error()));
             }
         }
-        let exclusion = Exclusion::verify(
-            [canvas.hwnd, pill.hwnd, panel.hwnd].map(exclude_from_capture),
-            || verify_exclusion([&mut canvas, &mut pill, &mut panel]).unwrap_or(false),
-        );
         PENDING.with_borrow_mut(|s| {
             s.pill = pill.hwnd;
             s.panel = panel.hwnd;
@@ -576,6 +659,14 @@ impl Windows {
 }
 
 impl Surfaces for Windows {
+    fn confirm_pill_visible(&mut self) -> ResultOf<()> {
+        flush()?;
+        if unsafe { IsWindowVisible(self.pill.hwnd) } == 0 {
+            return Err(OverlayError::sharing_unavailable());
+        }
+        Ok(())
+    }
+
     fn clean_recording(&self) -> bool {
         hud_snapshot::clean_recording()
     }
@@ -726,7 +817,7 @@ impl Surfaces for Windows {
             Some((u.pill_bounds, u.pill)),
             u.panel.map(|(img, b)| (b, img)),
             u.panel.is_none(),
-            u.canvas.map(|img| (u.workspace, img)),
+            u.recording_canvas.map(|img| (u.workspace, img)),
         );
         Ok(())
     }
@@ -866,6 +957,46 @@ impl Drop for Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_replace_a_fully_unprotected_hud_after_successful_verification() {
+        let original = [1, 2, 3];
+        let replacement = [4, 5, 6];
+        assert_eq!(
+            retry_unprotected(original, Exclusion::None, || Ok(replacement)),
+            (replacement, Exclusion::All)
+        );
+        assert_eq!(
+            retry_unprotected(original, Exclusion::None, || Err(
+                OverlayError::Unavailable("control pixels missing".into())
+            )),
+            (original, Exclusion::None)
+        );
+        for state in [Exclusion::All, Exclusion::Mixed, Exclusion::TrustedOnly] {
+            assert_eq!(
+                retry_unprotected(original, state, || panic!("unexpected second probe")),
+                (original, state)
+            );
+        }
+    }
+
+    // Run on the same interactive desktop before and after the change.
+    // On affected hosts the pre-layered window returns error 8 on WDA set.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop supporting affinity before layering"]
+    fn protected_hud_uses_native_capture_until_a_layer_loses_affinity() {
+        let mut windows = Windows::new().unwrap();
+        assert_eq!(windows.capture_strategy().unwrap(), CaptureStrategy::Native);
+        assert!(
+            verify_exclusion([&mut windows.canvas, &mut windows.pill, &mut windows.panel,])
+                .unwrap()
+        );
+
+        // Simulate one unprotected surface. No trusted content is painted.
+        windows.panel = Layer::new(0).unwrap();
+        windows.refresh_exclusion().unwrap();
+        assert_eq!(windows.capture_strategy().unwrap(), CaptureStrategy::Hide);
+    }
 
     #[tokio::test]
     async fn scroll_registration_returns_only_with_the_acknowledged_review() {

@@ -87,13 +87,17 @@ fn region_key(r: QwenRegion) -> K {
 fn state_key(state: SessionState) -> K {
     match state {
         SessionState::Ready => K::StatusReady,
-        SessionState::Paused => K::StatusPaused,
+        SessionState::Paused => K::StatusPausedShort,
         SessionState::Listening => K::StatusListening,
         SessionState::Running => K::StatusRunning,
         SessionState::Editing => K::StatusEditing,
         SessionState::Reviewing => K::StatusReviewing,
         SessionState::Terminated => K::StatusStopped,
     }
+}
+/// Stop ends the session, not the daemon, so Resume must stay reachable.
+fn resumable(state: SessionState) -> bool {
+    matches!(state, SessionState::Paused | SessionState::Terminated)
 }
 fn index<T: PartialEq>(values: &[T], current: &T) -> usize {
     values.iter().position(|v| v == current).unwrap_or_default()
@@ -868,10 +872,15 @@ impl Console {
                 if !ui.plain() && matches!(ui.display.palette, Palette::Dark) {
                     style = style.fg(Color::Rgb(255, 211, 148));
                 }
-                let label = if t(K::StatusPaused).width() + 3 <= body.width {
-                    t(K::StatusPaused)
+                let (full, short) = match (status.session.pause_cause, status.session.error_pause) {
+                    (None, true) => (K::StatusPausedError, K::StatusPausedErrorShort),
+                    (None, false) => (K::StatusPausedShort, K::StatusPausedShort),
+                    _ => (K::StatusPaused, K::StatusPausedShort),
+                };
+                let label = if t(full).width() + 3 <= body.width {
+                    t(full)
                 } else {
-                    t(K::StatusPausedShort)
+                    t(short)
                 };
                 body.lines.push(Line::styled(format!("|| {label}"), style));
                 if let Some(cause) = status.session.pause_cause
@@ -881,6 +890,33 @@ impl Console {
                 }
             } else {
                 body.heading(t(state_key(status.session.state)));
+            }
+            if let Some(details) = &status.session.supervision {
+                for key in details.messages() {
+                    if key == K::ReviewUnknownFocus {
+                        // Only the trusted review card receives the application name.
+                        let app = format!("[{}]", t(K::DoctorDetailUnavailable));
+                        body.push(t(key).replace("{application}", &app));
+                    } else {
+                        body.push(t(key));
+                    }
+                }
+                if details.companion.enabled {
+                    for (name, enabled) in [
+                        ("allow_prompts", details.companion.allow_prompts),
+                        ("voice_gate", details.companion.voice_gate),
+                        ("allow_pointer_hint", details.companion.allow_pointer_hint),
+                    ] {
+                        body.push(format!(
+                            "{name}  {}",
+                            t(if enabled {
+                                K::CliLabelYes
+                            } else {
+                                K::CliLabelNo
+                            })
+                        ));
+                    }
+                }
             }
             let mut jobs = t(K::PanelJobs).replace("{count}", &status.active_jobs.to_string());
             if let Some(job) = &self.uplink {
@@ -927,7 +963,7 @@ impl Console {
             }
             body.blank();
             for (k, label) in [
-                if paused {
+                if resumable(status.session.state) {
                     ("r", K::BtnResume)
                 } else {
                     ("p", K::BtnPause)

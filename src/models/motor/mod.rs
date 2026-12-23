@@ -92,12 +92,12 @@ pub(crate) fn is_explicit_query(query: &str) -> bool {
 
 pub(crate) fn is_explicit(target: &Target) -> bool {
     match target {
-        Target::Point(_) => true,
+        Target::Point(_) | Target::Node(_) => true,
         Target::Query(query) => is_explicit_query(query),
     }
 }
 
-fn center(bounds: Rect, screen: Rect) -> Result<NormPoint, ModelError> {
+pub(crate) fn center(bounds: Rect, screen: Rect) -> Result<NormPoint, ModelError> {
     let axis = |origin: i32, length: u32, start: i32, size: u32| {
         let offset = i64::from(origin) - i64::from(start);
         if length == 0 || offset < 0 || offset + i64::from(length) > i64::from(size) {
@@ -118,6 +118,7 @@ pub(crate) fn resolve_explicit(
     screen: Rect,
 ) -> Result<Option<(NormPoint, Option<Rect>)>, ModelError> {
     match target {
+        Target::Node(_) => Err(ModelError::Config("Unresolved semantic node".into())),
         Target::Point(p) if valid_point(*p) => Ok(Some((*p, None))),
         Target::Point(_) => Err(ModelError::Config("Invalid normalized point".into())),
         Target::Query(query) => {
@@ -127,6 +128,35 @@ pub(crate) fn resolve_explicit(
             Ok(Some((center(bounds, screen)?, Some(bounds))))
         }
     }
+}
+
+/// Native-control queries are encodings for the local macOS AX resolver
+/// (see `desktop::macos::native_control`), not natural-language descriptions
+/// for a remote vision grounder. They must be resolved locally or not at all;
+/// forwarding one would send the raw encoding (e.g. `menu_option:{...}`) to
+/// the remote model, which cannot act on it.
+fn is_native_control_query(query: &str) -> bool {
+    query.starts_with("label:")
+        || query.starts_with("label_in:")
+        || query.starts_with("field_focus:")
+        || query.starts_with("menu_option:")
+        || query.starts_with(crate::models::NativeTextConfirmation::QUERY_PREFIX)
+}
+
+#[cfg(target_os = "macos")]
+async fn native_control_locate(obs: &Observation, query: &str) -> Option<MotorEvent> {
+    crate::desktop::macos::native_control::locate(obs, query)
+        .await
+        .map(|point| MotorEvent::Target {
+            observation_id: obs.observation_id,
+            point,
+            bounds: None,
+        })
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn native_control_locate(_obs: &Observation, _query: &str) -> Option<MotorEvent> {
+    None
 }
 
 impl Grounder {
@@ -160,8 +190,16 @@ impl Grounder {
                     point,
                     bounds,
                 }
-            } else if let (Some(client), Target::Query(query)) = (&self.0, target) {
-                let Some(location) = grounding::locate(ctx, client, &obs, &query).await? else {
+            } else if let Target::Query(query) = target {
+                let location = if is_native_control_query(&query) {
+                    native_control_locate(&obs, &query).await
+                } else {
+                    match &self.0 {
+                        Some(client) => grounding::locate(ctx, client, &obs, &query).await?,
+                        None => native_control_locate(&obs, &query).await,
+                    }
+                };
+                let Some(location) = location else {
                     return Ok(missing());
                 };
                 location

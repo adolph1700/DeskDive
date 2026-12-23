@@ -47,7 +47,7 @@ O DeskDive entrega observação rápida de tela, controle de ponteiro/teclado e 
 Cole no Claude Code, Codex, OpenCode ou Cursor (ou use `npx skills add lymvista/DeskDive`):
 
 ```text
-Read https://raw.githubusercontent.com/lymvista/DeskDive/main/skills/deskdive/SKILL.md and set up DeskDive for me. Install the binary, run `deskdive doctor --json`, and register it with `deskdive connect <claude-code|codex|opencode|cursor|antigravity>` without changing existing providers or environment variables.
+Read https://raw.githubusercontent.com/lymvista/DeskDive/main/skills/deskdive/SKILL.md and set up DeskDive for me. Install the binary, run `deskdive doctor --json`, and register it with `deskdive connect <claude-code|codex|opencode|cursor|antigravity|github-copilot>` without changing existing providers or environment variables.
 ```
 
 ### Instalação direta
@@ -91,7 +91,7 @@ Os binários pré-compilados oficiais e o `SHA256SUMS` são publicados apenas no
 | Cenário | Comando inicial | O que entrega |
 | --- | --- | --- |
 | **Assistente independente** | `deskdive ui`<br>`deskdive run --text-only` | Assistente inicial de 3 passos, 8 idiomas de interface (inclui alemão e russo), console de terminal em 4 telas (`Live`, `Models`, `Activity`, `System`), gravação local opcional e sessões por voz ou texto. |
-| **Ferramentas para agentes (MCP)** | `deskdive connect claude-code`<br><sub>Também: `codex`, `opencode`, `cursor`, `antigravity`</sub> | Registra `deskdive mcp` sem tocar em outros provedores (6 ferramentas: `desktop_observe`, `desktop_act`, `overlay_annotate`, `session_status`, `session_resume`, `session_stop`). |
+| **Ferramentas para agentes (MCP)** | `deskdive connect claude-code`<br><sub>Também: `codex`, `opencode`, `cursor`, `antigravity`, `github-copilot`</sub> | Registra `deskdive mcp` sem tocar em outros provedores (6 ferramentas: `desktop_observe`, `desktop_act`, `overlay_annotate`, `session_status`, `session_resume`, `session_stop`). |
 | **CLI para scripts e ACP local** | `deskdive doctor --json`<br>`deskdive uplink list` | 19 comandos com `--json` (inclui `record`) e uplinks ACP locais para `qwen`, `gemini`, `claude-agent-acp`, `codex-acp` e `qodercli`. |
 
 Veja [docs/cli-and-tui.md](../cli-and-tui.md) e [docs/configuration.md](../configuration.md).

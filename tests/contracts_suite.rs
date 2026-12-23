@@ -1,3 +1,5 @@
+#[path = "../src/headless.rs"]
+mod headless;
 #[path = "control_support.rs"]
 pub mod support;
 
@@ -123,7 +125,7 @@ async fn unknown_focus_needs_explicit_confirmation_and_never_supplies_evidence()
     );
     assert!(parse("allow").is_err());
     assert_eq!(
-        Harness::default().text_entry_evidence().await.unwrap(),
+        headless::NoDisplay.text_entry_evidence().await.unwrap(),
         TextEntryEvidence::Unavailable
     );
 }
@@ -226,12 +228,12 @@ fn typed_actions_and_blocks_share_argument_limits() {
 
 #[test]
 fn block_and_annotation_sizes_are_bounded() {
-    for n in [0, 1, 3, 4] {
+    for n in [0, 1, ActionBlock::MAX_STEPS, ActionBlock::MAX_STEPS + 1] {
         let steps = vec![ActionBlockStep::Wait { ms: 1 }; n];
         let wire = serde_json::to_value(&steps).unwrap();
         assert_eq!(
             serde_json::from_value::<ActionBlock>(wire).is_ok(),
-            (1..=3).contains(&n)
+            (1..=ActionBlock::MAX_STEPS).contains(&n)
         );
     }
     let shape = OverlayShape::Label {
@@ -2648,6 +2650,12 @@ async fn physical_hold_sends_cues_only_during_a_live_conversation_and_retires_be
     assert!(
         matches!(&io.brain_inputs.lock().unwrap()[6], BrainInput::Pointing {cue, ..} if cue.point.is_none())
     );
-    assert_eq!(owner.status().await.unwrap().state, SessionState::Reviewing);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while owner.status().await.unwrap().state != SessionState::Reviewing {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     assert!(io.applied.lock().unwrap().is_empty());
 }

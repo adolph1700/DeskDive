@@ -47,7 +47,7 @@ DeskDive は、任意の AI モデル（または普段使いの Coding Agent）
 Claude Code、Codex、OpenCode、Cursor に以下を貼り付けてください（`npx skills add lymvista/DeskDive` でも導入できます）。
 
 ```text
-Read https://raw.githubusercontent.com/lymvista/DeskDive/main/skills/deskdive/SKILL.md and set up DeskDive for me. Install the binary, run `deskdive doctor --json`, and register it with `deskdive connect <claude-code|codex|opencode|cursor|antigravity>` without changing existing providers or environment variables.
+Read https://raw.githubusercontent.com/lymvista/DeskDive/main/skills/deskdive/SKILL.md and set up DeskDive for me. Install the binary, run `deskdive doctor --json`, and register it with `deskdive connect <claude-code|codex|opencode|cursor|antigravity|github-copilot>` without changing existing providers or environment variables.
 ```
 
 ### 直接インストール
@@ -91,7 +91,7 @@ irm https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.ps1
 | 用途 | 開始コマンド | できること |
 | --- | --- | --- |
 | **単体デスクトップアシスタント** | `deskdive ui`<br>`deskdive run --text-only` | 3 ステップの初回ウィザード、8 言語 UI（ドイツ語・ロシア語対応）、4 画面コンソール（Live / Models / Activity / System）、任意のローカル画面録画に対応。 |
-| **Coding Agent への MCP 接続** | `deskdive connect claude-code`<br><sub>他: `codex`、`opencode`、`cursor`、`antigravity`</sub> | `deskdive mcp` の 6 ツール（`desktop_observe`、`desktop_act`、`overlay_annotate`、`session_status`、`session_resume`、`session_stop`）を非破壊で登録。 |
+| **Coding Agent への MCP 接続** | `deskdive connect claude-code`<br><sub>他: `codex`、`opencode`、`cursor`、`antigravity`、`github-copilot`</sub> | `deskdive mcp` の 6 ツール（`desktop_observe`、`desktop_act`、`overlay_annotate`、`session_status`、`session_resume`、`session_stop`）を非破壊で登録。 |
 | **スクリプト CLI・ローカル ACP** | `deskdive doctor --json`<br>`deskdive uplink list` | 19 コマンド（`record` を含む、すべて `--json` 対応）と、`qwen`、`gemini`、`claude-agent-acp`、`codex-acp`、`qodercli` などのローカル ACP 連携。 |
 
 詳細は [docs/cli-and-tui.md](../cli-and-tui.md) と [docs/configuration.md](../configuration.md) を参照してください。
