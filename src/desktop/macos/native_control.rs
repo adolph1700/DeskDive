@@ -188,9 +188,11 @@ pub(crate) async fn locate(observation: &Observation, query: &str) -> Option<Nor
         let expires = Instant::now() + LOOKUP_BUDGET;
         let mut found = find_label(window_id, &label, within.as_deref(), roles, expires)?;
         // A saved or selected value can be visible before the rest of a form
-        // finishes laying out. Retry only a complete, scoped lookup with no
-        // hittable result, never one that was ambiguous or lost its window.
-        if matches!(found, LabelLookup::Missing)
+        // finishes laying out, and a web view's AX tree can still be
+        // incomplete on the first traversal. Retry only a complete lookup
+        // with no hittable result until the budget runs out, never one that
+        // was ambiguous or lost its window.
+        while matches!(found, LabelLookup::Missing)
             && !matches!(roles, ControlRole::MenuOption)
             && expires.saturating_duration_since(Instant::now()) > LABEL_SETTLE_DELAY
         {
