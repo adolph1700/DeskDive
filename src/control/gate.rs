@@ -1,5 +1,6 @@
 //! Destructive proposals are held before any desktop input or native launch.
 use super::*;
+use crate::desktop::{WindowGeometry, WindowIdentity};
 
 impl ControlConfig {
     /// Apply a more restrictive override before handing the configuration to
@@ -690,11 +691,49 @@ fn caret_fits(before: &Observation, after: &Observation, roi: Rect, allow_retina
         ) == Some(2.0)
 }
 
+// A maximized Windows window can extend past the monitor by its invisible
+// resize border. Only use the visible frame if both captures agree on it.
+fn visible_enter_frame(
+    before: &Observation,
+    after: &Observation,
+    evidence: impl Fn(&Observation) -> Option<(WindowIdentity, WindowGeometry)>,
+) -> Option<Rect> {
+    let window = before.active_window.as_ref()?;
+    let (identity, geometry) = evidence(before)?;
+    if identity.id.trim().is_empty()
+        || identity.id != window.id
+        || identity.app != window.app
+        || geometry.outer_bounds != window.bounds?
+        || evidence(after)? != (identity, geometry)
+    {
+        return None;
+    }
+    let visible = geometry.visible_frame_bounds?;
+    let right = visible
+        .x
+        .checked_add_unsigned(visible.width.checked_sub(1)?)?;
+    let bottom = visible
+        .y
+        .checked_add_unsigned(visible.height.checked_sub(1)?)?;
+    let contains = |r: Rect| r.contains(visible.x, visible.y) && r.contains(right, bottom);
+    if !contains(geometry.outer_bounds) {
+        return None;
+    }
+    let mut displays = before.monitors.iter().filter(|m| contains(m.bounds));
+    displays.next()?;
+    if displays.next().is_some() {
+        return None;
+    }
+    crate::frame::frame_roi(before, visible)?;
+    Some(visible)
+}
+
 // The human pointer can move independently of the target during confirmation.
 pub(super) fn recheck(
     before: &Observation,
     after: &Observation,
     pin: &ResolvedAction,
+    evidence: impl Fn(&Observation) -> Option<(WindowIdentity, WindowGeometry)>,
 ) -> Result<(), ReviewRejection> {
     use crate::frame::{FrameGate, RoiComparison};
     if before.bounds != after.bounds
@@ -736,6 +775,11 @@ pub(super) fn recheck(
             _ => Err(ReviewRejection::TargetChanged),
         }
     };
+    let plain_enter = match &pin.step {
+        ResolvedStep::Key { chord } => matches!(chord.as_slice(), [key]
+            if matches!(key.to_ascii_lowercase().as_str(), "enter" | "return" | "kp_enter")),
+        _ => false,
+    };
     let allow_retina = match &pin.step {
         ResolvedStep::Move(target)
         | ResolvedStep::Click { target, .. }
@@ -750,9 +794,7 @@ pub(super) fn recheck(
         }
         // Without a spatial pin, the wider caret exception is specific to
         // plain Enter. It must not extend to destructive key combinations.
-        ResolvedStep::Key { chord } => matches!(chord.as_slice(), [key]
-            if matches!(key.to_ascii_lowercase().as_str(), "enter" | "return" | "kp_enter")),
-        _ => false,
+        _ => plain_enter,
     };
     // Quartz projects a spanning window using one display's scale, which
     // can omit content on the far side. Use the full capture when uncertain.
@@ -762,6 +804,13 @@ pub(super) fn recheck(
         .and_then(|w| w.bounds)
         .filter(|r| {
             display_scale(before, *r).is_some() && crate::frame::frame_roi(before, *r).is_some()
+        })
+        .or_else(|| {
+            if plain_enter {
+                visible_enter_frame(before, after, evidence)
+            } else {
+                None
+            }
         })
         .unwrap_or(before.bounds);
     match frames.compare_roi(before, after, roi) {
@@ -822,12 +871,12 @@ mod tests {
         for y in 10..26 {
             caret.put_pixel(20, y, image::Rgba([240, 240, 240, 255]));
         }
-        assert_eq!(recheck(&before, &obs_with(caret), &pin), Ok(()));
+        assert_eq!(recheck(&before, &obs_with(caret), &pin, |_| None), Ok(()));
 
         let mut dot = base.clone();
         dot.put_pixel(20, 10, image::Rgba([240, 240, 240, 255]));
         assert!(matches!(
-            recheck(&before, &obs_with(dot), &pin),
+            recheck(&before, &obs_with(dot), &pin, |_| None),
             Err(ReviewRejection::TargetChanged)
         ));
 
@@ -838,9 +887,136 @@ mod tests {
             }
         }
         assert!(matches!(
-            recheck(&before, &obs_with(wide), &pin),
+            recheck(&before, &obs_with(wide), &pin, |_| None),
             Err(ReviewRejection::TargetChanged)
         ));
+    }
+
+    fn maximized() -> (Observation, Observation, ResolvedAction, WindowGeometry) {
+        use crate::desktop::{MonitorInfo, WindowInfo};
+
+        let mut before = obs_with(image::RgbaImage::new(128, 64));
+        let visible = Rect {
+            width: 64,
+            height: 56,
+            ..before.bounds
+        };
+        let outer = Rect {
+            x: -8,
+            y: -8,
+            width: 80,
+            height: 72,
+        };
+        for x in [0, 64] {
+            before.monitors.push(MonitorInfo {
+                id: x.to_string(),
+                bounds: Rect {
+                    x,
+                    width: 64,
+                    ..before.bounds
+                },
+                scale_factor: 1.0,
+                primary: x == 0,
+                work_area: None,
+            });
+        }
+        before.active_window = Some(WindowInfo {
+            id: "editor".into(),
+            title: String::new(),
+            app: None,
+            editable: Some(true),
+            bounds: Some(outer),
+        });
+        let pin = ResolvedAction {
+            observation_id: before.observation_id,
+            bounds: before.bounds,
+            step: ResolvedStep::Key {
+                chord: vec!["Enter".into()],
+            },
+        };
+        let geometry = WindowGeometry {
+            outer_bounds: outer,
+            visible_frame_bounds: Some(visible),
+        };
+        let mut after = before.clone();
+        after.observation_id = 2;
+        Arc::make_mut(&mut after.frame).put_pixel(100, 10, image::Rgba([255; 4]));
+        (before, after, pin, geometry)
+    }
+
+    fn foreground(frame: &Observation) -> WindowIdentity {
+        WindowIdentity::from(frame.active_window.as_ref().unwrap())
+    }
+
+    #[test]
+    fn maximized_enter_checks_the_visible_frame_at_both_captures() {
+        let (before, mut after, pin, geometry) = maximized();
+        let evidence = |frame: &Observation| Some((foreground(frame), geometry));
+        assert_eq!(recheck(&before, &after, &pin, evidence), Ok(()));
+        after.observation_id = 3;
+        Arc::make_mut(&mut after.frame).put_pixel(63, 55, image::Rgba([255; 4]));
+        assert!(matches!(
+            recheck(&before, &after, &pin, evidence),
+            Err(ReviewRejection::TargetChanged)
+        ));
+    }
+
+    #[test]
+    fn maximized_enter_requires_matching_observation_evidence() {
+        let (before, after, pin, geometry) = maximized();
+        let original = (foreground(&before), geometry);
+        let mut changed = original.clone();
+        changed.1.visible_frame_bounds.as_mut().unwrap().height -= 1;
+        let mut reused = original.clone();
+        reused.0.process_id = Some(42);
+        let mut stale = original.clone();
+        stale.1.outer_bounds.x += 1;
+        for other in [None, Some(changed), Some(reused), Some(stale)] {
+            let result = recheck(&before, &after, &pin, |frame| {
+                if frame.observation_id == before.observation_id {
+                    Some(original.clone())
+                } else {
+                    other.clone()
+                }
+            });
+            assert!(matches!(result, Err(ReviewRejection::TargetChanged)));
+        }
+    }
+
+    #[test]
+    fn maximized_enter_rejects_missing_empty_or_spanning_frames() {
+        let (before, after, pin, mut geometry) = maximized();
+        let visible = geometry.visible_frame_bounds.unwrap();
+        for width in [None, Some(0), Some(65)] {
+            geometry.visible_frame_bounds = width.map(|width| Rect { width, ..visible });
+            let result = recheck(&before, &after, &pin, |f| Some((foreground(f), geometry)));
+            assert!(matches!(result, Err(ReviewRejection::TargetChanged)));
+        }
+    }
+
+    #[test]
+    fn maximized_enter_requires_the_entire_frame_inside_the_capture() {
+        let (mut before, mut after, mut pin, geometry) = maximized();
+        before.bounds.x = 1;
+        after.bounds = before.bounds;
+        pin.bounds = before.bounds;
+        let result = recheck(&before, &after, &pin, |f| Some((foreground(f), geometry)));
+        assert!(matches!(result, Err(ReviewRejection::TargetChanged)));
+    }
+
+    #[test]
+    fn maximized_enter_does_not_narrow_modified_keys_or_text() {
+        let (before, after, mut pin, geometry) = maximized();
+        for step in [
+            ResolvedStep::Key {
+                chord: vec!["Ctrl".into(), "Enter".into()],
+            },
+            ResolvedStep::Text("x".into()),
+        ] {
+            pin.step = step;
+            let result = recheck(&before, &after, &pin, |f| Some((foreground(f), geometry)));
+            assert!(matches!(result, Err(ReviewRejection::TargetChanged)));
+        }
     }
 
     #[test]

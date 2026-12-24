@@ -8,10 +8,10 @@ use deskdive::cli::{StartupCode, StartupFailure, StartupStage};
 use deskdive::{
     audio, bench,
     cli::{
-        Cli, Command, DaemonCommand, DaemonProcess, ExitStatusCode, bare_command, dispatch_config,
-        dispatch_credentials, dispatch_management, dispatch_provider, dispatch_record,
-        dispatch_session, dispatch_uplink, ipc_error_exit, ipc_output, machine_error,
-        print_result_localized,
+        Cli, Command, DaemonCommand, DaemonProcess, ExitStatusCode, ManagementError, bare_command,
+        dispatch_config, dispatch_credentials, dispatch_management, dispatch_provider,
+        dispatch_record, dispatch_session, dispatch_uplink, ipc_error_exit, ipc_management_output,
+        ipc_permission_denied_error, machine_error, print_result_localized,
     },
     config::{AppConfig, CredentialsStore, EnvFileStore, MemoryStore, default_config_dir},
     control::{self, ControlHandle, ControlRuntime, DesktopClaim, ExecutionMode},
@@ -990,6 +990,22 @@ fn output_locale(cli: &Cli) -> Locale {
     })
 }
 
+fn emit_management_error(err: ManagementError, json: bool, locale: Locale) -> Result<(), Error> {
+    let announce = err.json.is_none() && err.detail.is_none();
+    if let Some(payload) = err.json
+        && (json || err.detail.is_none())
+    {
+        print_result_localized(&payload, true, locale)?;
+        eprintln!("{}", machine_error(err.code));
+    } else if !json && let Some(detail) = err.detail {
+        eprintln!("{detail}");
+    }
+    Err(Box::new(ExitCodeError {
+        code: err.code,
+        announce,
+    }))
+}
+
 fn record_error(cli: &Cli, code: &str, message: &str) -> Result<(), Error> {
     if cli.json {
         let value = serde_json::json!({"ok":false, "error":code, "detail":message});
@@ -1116,10 +1132,13 @@ async fn execute(mut cli: Cli, bootstrap: &mut Bootstrap) -> Result<(), Error> {
             let events = match response {
                 Ok(IpcResponse::SessionEvents(events)) => events,
                 other => {
-                    return Err(Box::new(ExitCodeError {
-                        code: ipc_output(other).err().unwrap_or(ExitStatusCode::Runtime),
-                        announce: true,
-                    }));
+                    return match ipc_management_output(other) {
+                        Ok(_) => Err(Box::new(ExitCodeError {
+                            code: ExitStatusCode::Runtime,
+                            announce: true,
+                        })),
+                        Err(err) => emit_management_error(err, cli.json, output_locale(&cli)),
+                    };
                 }
             };
             let mut stdout = io::stdout().lock();
@@ -1171,10 +1190,10 @@ async fn execute(mut cli: Cli, bootstrap: &mut Bootstrap) -> Result<(), Error> {
                 }
                 _ => unreachable!(),
             };
-            let value = ipc_output(result).map_err(|code| ExitCodeError {
-                code,
-                announce: true,
-            })?;
+            let value = match ipc_management_output(result) {
+                Ok(value) => value,
+                Err(err) => return emit_management_error(err, cli.json, output_locale(&cli)),
+            };
             print_result_localized(&value, cli.json, output_locale(&cli))?;
             return Ok(());
         }
@@ -1231,23 +1250,7 @@ async fn execute(mut cli: Cli, bootstrap: &mut Bootstrap) -> Result<(), Error> {
                 return Ok(());
             }
             Ok(None) => {}
-            Err(err) => {
-                let announce = err.json.is_none() && err.detail.is_none();
-                if let Some(json) = err.json
-                    && (cli.json || err.detail.is_none())
-                {
-                    print_result_localized(&json, true, hud_locale)?;
-                    eprintln!("{}", machine_error(err.code));
-                } else if !cli.json
-                    && let Some(detail) = err.detail
-                {
-                    eprintln!("{detail}");
-                }
-                return Err(Box::new(ExitCodeError {
-                    code: err.code,
-                    announce,
-                }));
-            }
+            Err(err) => return emit_management_error(err, cli.json, hud_locale),
         }
     }
     let app = cli_app_config(&cli)?;
@@ -1256,7 +1259,17 @@ async fn execute(mut cli: Cli, bootstrap: &mut Bootstrap) -> Result<(), Error> {
     let attached = if observe_only {
         None
     } else {
-        IpcHost::attach(Arc::new(LocalIpcClient::connect_default())).await?
+        match IpcHost::attach(Arc::new(LocalIpcClient::connect_default())).await {
+            Ok(host) => host,
+            Err(HostError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied => {
+                return emit_management_error(
+                    ipc_permission_denied_error(&error),
+                    cli.json,
+                    output_locale(&cli),
+                );
+            }
+            Err(error) => return Err(error.into()),
+        }
     };
     if attached.is_some()
         && (cli.log.is_some() || cli.log_format.is_some() || cli.log_file.is_some())
@@ -1587,6 +1600,9 @@ fn main() -> ExitCode {
                     ) || matches!(
                         e.downcast_ref::<HostError>(),
                         Some(HostError::Blocked(_) | HostError::Busy(_))
+                    ) || matches!(
+                        e.downcast_ref::<HostError>(),
+                        Some(HostError::Io(io)) if io.kind() == io::ErrorKind::PermissionDenied
                     ) =>
                     {
                         ExitStatusCode::Blocked

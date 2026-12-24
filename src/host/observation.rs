@@ -70,6 +70,16 @@ struct SessionProvider {
     coordinator: Option<Arc<SemanticCoordinator>>,
 }
 
+/// Windows semantic snapshots run in a supervised UIA helper and walk the UIA
+/// tree. On real multi-monitor desktops that walk can exceed the 250 ms
+/// stateless probe budget (measured 250-300 ms for an 89-node tree), so the
+/// read is killed before it can answer. Keep it bounded, but give Windows
+/// enough headroom to finish; other platforms keep the 250 ms bound.
+#[cfg(windows)]
+const SEMANTIC_SNAPSHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
+#[cfg(not(windows))]
+const SEMANTIC_SNAPSHOT_TIMEOUT: std::time::Duration = crate::subprocess::STATELESS_TIMEOUT;
+
 pub(crate) struct SemanticSource {
     pub client: ClientId,
     pub access: ObservationAccess,
@@ -88,7 +98,7 @@ impl SemanticSource {
                     nodes: 256,
                     depth: 16,
                     string_bytes: 16 * 1024,
-                    timeout: crate::subprocess::STATELESS_TIMEOUT,
+                    timeout: SEMANTIC_SNAPSHOT_TIMEOUT,
                 },
             )
             .await?
@@ -396,7 +406,7 @@ mod tests {
             semantic::SemanticProvider,
         },
         host::{ExternalHost, ExternalRequest, local::test_host},
-        surface::SurfaceBindingRef,
+        surface::{SurfaceBinding, SurfaceBindingRef, SurfaceKind},
     };
     use futures::future::BoxFuture;
     use tokio::sync::Notify;
@@ -478,5 +488,68 @@ mod tests {
         assert!(desktop.observations().is_empty());
         assert_eq!(host.jpeg_encodes(), 0);
         control.stop().await.unwrap();
+    }
+
+    struct TimeoutProvider(Mutex<Option<std::time::Duration>>);
+
+    impl SemanticProvider for TimeoutProvider {
+        fn snapshot<'a>(
+            &'a self,
+            binding: SurfaceBindingRef,
+            topology_revision: u64,
+            _: &'a [String],
+            limits: SnapshotLimits,
+        ) -> BoxFuture<'a, Result<SemanticSnapshot, DesktopError>> {
+            *self.0.lock().unwrap() = Some(limits.timeout);
+            Box::pin(async move {
+                Ok(SemanticSnapshot {
+                    binding,
+                    sampled_mono_us: 42,
+                    topology_revision,
+                    window: WindowIdentity {
+                        id: "w".into(),
+                        app: Some("editor".into()),
+                        process_id: None,
+                        lifetime: None,
+                    },
+                    nodes: vec![],
+                    truncated: false,
+                })
+            })
+        }
+
+        fn focused_entry(&self) -> BoxFuture<'_, Result<EntryEvidence, DesktopError>> {
+            panic!("snapshot must not consume the entry slot")
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_budget_covers_a_slow_windows_uia_walk() {
+        let provider = Arc::new(TimeoutProvider(Mutex::new(None)));
+        let source = SemanticSource {
+            client: ClientId(uuid::Uuid::nil()),
+            access: ObservationAccess {
+                session_id: "session".into(),
+                binding: SurfaceBinding {
+                    reference: SurfaceBindingRef {
+                        surface_id: 7,
+                        binding_generation: 3,
+                    },
+                    kind: SurfaceKind::Native,
+                },
+                clock_origin: tokio::time::Instant::now(),
+                generation_id: 1,
+                topology_revision: 0,
+                excluded_apps: Vec::new(),
+            },
+            coordinator: Arc::new(SemanticCoordinator::new(provider.clone())),
+        };
+        source.snapshot().await.unwrap();
+        let timeout = provider.0.lock().unwrap().unwrap();
+        assert_eq!(timeout, SEMANTIC_SNAPSHOT_TIMEOUT);
+        #[cfg(windows)]
+        assert!(timeout >= std::time::Duration::from_millis(1500));
+        #[cfg(not(windows))]
+        assert_eq!(timeout, crate::subprocess::STATELESS_TIMEOUT);
     }
 }

@@ -2607,10 +2607,12 @@ async fn release_during_snapshot(
             "release must complete independently of snapshot timeout"
         );
     }
-    timeout(Duration::from_millis(400), snapshot)
-        .await
-        .unwrap()
-        .unwrap();
+    let snapshot_wait = if cfg!(windows) {
+        Duration::from_millis(2000)
+    } else {
+        Duration::from_millis(400)
+    };
+    timeout(snapshot_wait, snapshot).await.unwrap().unwrap();
     timeout(WAIT, job).await.unwrap().unwrap().ok();
     rig.close().await;
 }

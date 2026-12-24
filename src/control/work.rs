@@ -614,9 +614,20 @@ impl Work {
         &mut self,
         before: &Observation,
         pin: &ResolvedAction,
-    ) -> Result<(), ControlError> {
+    ) -> Result<Observation, ControlError> {
         let fresh = self.capture(self.capture_request.clone()).await?;
-        gate::recheck(before, &fresh, pin).map_err(ControlError::ReviewRejected)
+        gate::recheck(before, &fresh, pin, |frame| {
+            if !cfg!(windows) || self.binding.kind != SurfaceKind::Native {
+                return None;
+            }
+            let desktop = self.desktop.as_ref();
+            Some((
+                desktop.window_identity(frame)?,
+                execution::window_geometry(desktop, frame)?,
+            ))
+        })
+        .map_err(ControlError::ReviewRejected)?;
+        Ok(fresh)
     }
 
     async fn drive_fresh(

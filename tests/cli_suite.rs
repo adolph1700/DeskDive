@@ -3460,6 +3460,121 @@ mod terminal_contracts {
                 .ends_with(&[IpcRequest::StatusCurrent, IpcRequest::Shutdown])
         );
     }
+
+    #[tokio::test]
+    async fn ipc_permission_denied_is_distinguished_from_stopped_daemon() {
+        struct DeniedIpc {
+            os_error: Option<i32>,
+        }
+        impl DaemonIpc for DeniedIpc {
+            fn request(
+                &self,
+                _: IpcRequest,
+            ) -> futures::future::BoxFuture<'_, io::Result<IpcResponse>> {
+                let err = match self.os_error {
+                    Some(code) => io::Error::from_raw_os_error(code),
+                    None => io::Error::from(io::ErrorKind::PermissionDenied),
+                };
+                Box::pin(async move { Err(err) })
+            }
+        }
+        impl DaemonProcess for DeniedIpc {
+            fn run(&self) -> futures::future::BoxFuture<'_, io::Result<()>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn start(&self) -> io::Result<u32> {
+                Ok(1)
+            }
+            fn logs(&self) -> io::Result<Vec<String>> {
+                Ok(vec![])
+            }
+        }
+
+        // Absent daemon remains Unavailable (exit code 4).
+        for absent in [io::ErrorKind::NotFound, io::ErrorKind::ConnectionRefused] {
+            assert_eq!(
+                ipc_output(Err(io::Error::from(absent))),
+                Err(ExitStatusCode::Unavailable)
+            );
+            let err = ipc_management_output(Err(io::Error::from(absent))).unwrap_err();
+            assert_eq!(err.code, ExitStatusCode::Unavailable);
+            assert!(err.json.is_none());
+        }
+
+        // Transport PermissionDenied maps to Blocked (exit code 5) with structured permission_denied.
+        #[cfg(windows)]
+        let denied_os_error = Some(5); // ERROR_ACCESS_DENIED
+        #[cfg(unix)]
+        let denied_os_error = Some(libc::EACCES);
+        #[cfg(not(any(windows, unix)))]
+        let denied_os_error: Option<i32> = None;
+
+        let synthetic_denied =
+            ipc_management_output(Err(io::Error::from(io::ErrorKind::PermissionDenied)))
+                .unwrap_err();
+        assert_eq!(synthetic_denied.code, ExitStatusCode::Blocked);
+        let synthetic_detail = synthetic_denied.detail.as_deref().unwrap();
+        assert!(
+            synthetic_detail.starts_with("IPC permission denied. "),
+            "{synthetic_detail}"
+        );
+        assert_eq!(synthetic_denied.json.unwrap()["error"], "permission_denied");
+
+        let raw_denied = || match denied_os_error {
+            Some(code) => io::Error::from_raw_os_error(code),
+            None => io::Error::from(io::ErrorKind::PermissionDenied),
+        };
+        assert_eq!(raw_denied().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(ipc_output(Err(raw_denied())), Err(ExitStatusCode::Blocked));
+
+        let mgmt = ipc_management_output(Err(raw_denied())).unwrap_err();
+        assert_eq!(mgmt.code, ExitStatusCode::Blocked);
+        let detail = mgmt.detail.as_deref().unwrap();
+        assert!(detail.contains("IPC permission denied"), "{detail}");
+        if let Some(code) = denied_os_error {
+            assert!(detail.contains(&format!("OS error {code}")), "{detail}");
+        }
+        let body = mgmt.json.unwrap();
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["error"], "permission_denied");
+        assert_eq!(body["detail"], detail);
+
+        // Management commands (daemon status/stop, session, record, uplink, memory) all preserve Blocked.
+        let ipc = DeniedIpc {
+            os_error: denied_os_error,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let store = MemoryStore::new(temp.path(), &Default::default()).unwrap();
+        let ledger = JsonlLedger::new(temp.path().to_owned()).unwrap();
+        for args in [
+            "daemon status",
+            "daemon stop",
+            "session status",
+            "record status",
+            "uplink list",
+            "memory",
+        ] {
+            let mut cli =
+                Cli::try_parse_from(["deskdive"].into_iter().chain(args.split_whitespace()))
+                    .unwrap();
+            let err =
+                dispatch_management(&mut cli, &AppConfig::default(), &ipc, &ipc, &ledger, &store)
+                    .await
+                    .unwrap_err();
+            assert_eq!(err.code, ExitStatusCode::Blocked, "{args}");
+            assert_eq!(err.json.unwrap()["error"], "permission_denied", "{args}");
+        }
+
+        // IpcHost::attach must propagate PermissionDenied instead of treating it as daemon-not-running.
+        let attached = deskdive::host::IpcHost::attach(std::sync::Arc::new(DeniedIpc {
+            os_error: denied_os_error,
+        }))
+        .await;
+        assert!(matches!(
+            attached,
+            Err(deskdive::host::HostError::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied
+        ));
+    }
 }
 
 fn management(home: &std::path::Path, args: &[&str]) -> Command {

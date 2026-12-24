@@ -377,8 +377,7 @@ impl Owner {
                         ReviewRejection::EvidenceUnavailable,
                     ));
                 };
-                let after = work.capture(work.capture_request.clone()).await?;
-                gate::recheck(&before, &after, &pin).map_err(ControlError::ReviewRejected)?;
+                let after = work.refresh_review(&before, &pin).await?;
                 if let Some(update) = nodes {
                     work.check_nodes(&update, &after).await.map_err(|code| {
                         work.attempt.as_ref().unwrap().refuse(code);
@@ -394,12 +393,11 @@ impl Owner {
                 work.wait(work.overlay.present_hud(scene, context)).await?;
                 // Keep the original evidence, withdrawal and deadline live
                 // through the last capture, before handing off to execution.
-                work.refresh_review(&before, &pin).await?;
-                let fresh = work.last.as_ref().unwrap();
-                work.recheck_policy_target(fresh).await?;
+                let fresh = work.refresh_review(&before, &pin).await?;
+                work.recheck_policy_target(&fresh).await?;
                 if let Some(a) = &work.attempt {
                     a.progress.lock().unwrap().evidence.rechecked =
-                        Some(work.target(fresh, None).await?.observation);
+                        Some(work.target(&fresh, None).await?.observation);
                 }
                 work.recheck_entry(entry.as_ref()).await
             }

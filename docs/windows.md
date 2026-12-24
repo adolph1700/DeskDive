@@ -16,6 +16,7 @@ To isolate COM/MTA stalls and protect sensitive fields, Windows semantic snapsho
 - Reads properties via `windows` `0.62.2` `GetCurrentPropertyValueEx` and checks unsupported attributes with `CheckNotSupported` (no manual COM vtable offset arithmetic).
 - Separates `Unavailable` (helper/query unsupported or failed) from `Protected` (confirmed password or sensitive field) so privacy protection persists rather than collapsing into generic missing data.
 - Enforces `[privacy] excluded_apps` using native process/window identity; untitled windows participate in app-exclusion coverage checks (an empty title alone does not reject the window when identity resolves cleanly).
+- Semantic snapshots use a `1.5 s` helper budget on Windows so a real UIA walk can finish: on a two-monitor Windows desktop an 89-node snapshot took `250-300 ms` end to end, longer than the `250 ms` budget used for stateless probes, so every semantic-only `desktop_observe` failed with `semantic_only unavailable`. Other platforms keep the `250 ms` bound.
 - On Windows 10 Enterprise LTSC KVM (`19044`), live `FocusedEntry` and `Snapshot` queries against foreground `notepad.exe` returned the exact HWND, app name, PID, process lifetime, `protected: false`, and all 27 Notepad UIA nodes (`69.09 ms` end-to-end `FocusedEntry`, `72.53 ms` end-to-end `Snapshot`, working set `11,501,568 B`, peak working set `12,128,256 B` / `11.57 MiB`).
 
 ## Window geometry and exact-HWND focus checks
@@ -41,6 +42,7 @@ Windows PowerShell and editors frequently write JSON config files starting with 
 DeskDive enforces private file and directory permissions directly through Win32 security descriptor APIs without spawning PowerShell:
 
 - New directories use a protected `OICI` user-only DACL (`O:{user}D:P(A;OICI;GA;;;{user})`), while new files use a protected non-inheritable user-only DACL (`O:{user}D:P(A;;GA;;;{user})`).
+- The daemon named pipe uses the same current-user-only DACL without granting `ALL APPLICATION PACKAGES`, so sandboxed AppContainer clients receive Win32 error `5` (`ERROR_ACCESS_DENIED`). CLI commands report transport `PermissionDenied` as `permission_denied` with exit code `5` (`blocked`) rather than `unavailable` (`4`); run `deskdive mcp` and daemon CLI commands in the regular Medium-integrity user session outside AppContainer sandboxes.
 - Credential files remain strict (`TokenUser`-only protected DACL, single link, no reparse point).
 - Existing logs, telemetry ledgers, and memory files created by earlier releases with inherited DACLs upgrade cleanly in place on opt-in open, including populated legacy directories (preserving child access via `OICI` propagation) and elevated Administrator tokens whose default object owner is `TokenOwner` (migrated to `TokenUser` only after checking identity, link count, reparse status, and absence of explicit non-user allow ACEs). Already `TokenUser`-owned files and directories upgrade without requesting `WRITE_OWNER`.
 

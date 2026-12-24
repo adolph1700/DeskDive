@@ -144,7 +144,7 @@ pub trait DaemonProcess {
 pub fn ipc_output(result: io::Result<IpcResponse>) -> Result<Value, ExitStatusCode> {
     match result.map_err(|e| match e.kind() {
         io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput => ExitStatusCode::Config,
-        io::ErrorKind::AlreadyExists => ExitStatusCode::Blocked,
+        io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied => ExitStatusCode::Blocked,
         _ => ExitStatusCode::Unavailable,
     })? {
         IpcResponse::Busy { .. } => Err(ExitStatusCode::Blocked),
@@ -159,6 +159,43 @@ pub fn ipc_output(result: io::Result<IpcResponse>) -> Result<Value, ExitStatusCo
             Err(ipc_error_exit(&code))
         }
         response => to_value(response).map_err(|_| ExitStatusCode::Runtime),
+    }
+}
+
+pub fn ipc_permission_denied_detail(error: &io::Error) -> String {
+    let os = error
+        .raw_os_error()
+        .map(|code| format!(" (OS error {code})"))
+        .unwrap_or_default();
+    #[cfg(windows)]
+    let guidance = "The daemon named pipe only accepts the current user outside AppContainer or sandboxed processes.";
+    #[cfg(not(windows))]
+    let guidance = "The daemon IPC socket only accepts connections from the owning user.";
+    format!("IPC permission denied{os}. {guidance}")
+}
+
+pub fn ipc_permission_denied_error(error: &io::Error) -> ManagementError {
+    let detail = ipc_permission_denied_detail(error);
+    ManagementError {
+        code: ExitStatusCode::Blocked,
+        json: Some(json!({
+            "ok": false,
+            "error": "permission_denied",
+            "detail": detail,
+        })),
+        detail: Some(detail),
+    }
+}
+
+/// Convert an IPC result into JSON output or a structured [`ManagementError`],
+/// distinguishing transport permission-denied errors from an absent daemon
+/// without weakening IPC ACLs.
+pub fn ipc_management_output(result: io::Result<IpcResponse>) -> Result<Value, ManagementError> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            Err(ipc_permission_denied_error(&error))
+        }
+        other => Ok(ipc_output(other)?),
     }
 }
 
@@ -183,8 +220,8 @@ pub async fn dispatch_daemon(
     action: DaemonCommand,
 ) -> Result<Value, ManagementError> {
     match action {
-        DaemonCommand::Status => Ok(ipc_output(ipc.status().await)?),
-        DaemonCommand::Stop => Ok(ipc_output(ipc.request(IpcRequest::Shutdown).await)?),
+        DaemonCommand::Status => ipc_management_output(ipc.status().await),
+        DaemonCommand::Stop => ipc_management_output(ipc.request(IpcRequest::Shutdown).await),
         DaemonCommand::Start => process
             .start()
             .map(|pid| json!({"pid":pid}))
@@ -218,13 +255,13 @@ pub async fn dispatch_management(
     let output = match cmd {
         Command::Daemon(action) => dispatch_daemon(ipc, process, action).await?,
         Command::Memory { action } => {
-            ipc_output(dispatch_memory(ipc, store, action.unwrap_or_default()).await)?
+            ipc_management_output(dispatch_memory(ipc, store, action.unwrap_or_default()).await)?
         }
         Command::Uplink { action } => {
-            ipc_output(dispatch_uplink(ipc, action.unwrap_or_default()).await)?
+            ipc_management_output(dispatch_uplink(ipc, action.unwrap_or_default()).await)?
         }
-        Command::Session(action) => ipc_output(dispatch_session(ipc, action).await)?,
-        Command::Record { action } => ipc_output(dispatch_record(ipc, action).await)?,
+        Command::Session(action) => ipc_management_output(dispatch_session(ipc, action).await)?,
+        Command::Record { action } => ipc_management_output(dispatch_record(ipc, action).await)?,
         Command::Usage { days } => {
             to_value(dispatch_usage(ledger, days).map_err(|_| ExitStatusCode::Runtime)?)?
         }

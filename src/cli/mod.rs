@@ -738,5 +738,5 @@ mod management;
 pub use management::{
     DaemonProcess, ManagementError, StartupCode, StartupFailure, StartupStage, dispatch_config,
     dispatch_credentials, dispatch_daemon, dispatch_management, dispatch_provider, ipc_error_exit,
-    ipc_output,
+    ipc_management_output, ipc_output, ipc_permission_denied_detail, ipc_permission_denied_error,
 };
