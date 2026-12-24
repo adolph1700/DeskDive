@@ -491,10 +491,20 @@ pub(super) fn app_coverage(source: Rect, apps: &[String]) -> AppCoverage {
 // capture worker, and AXFocusedApplication can hang even with a messaging timeout.
 // AX focus checks run on the independent entry worker. Recording separately polls
 // Secure Event Input and AXSecureTextField in protected::is_protected_input_active.
+//
+// Exception: one best-effort AXFocusedApplication query per capture. A web
+// view builds its AX tree asynchronously after the first AX query against
+// the app; without this head start the first native-label lookup in a
+// session traverses an incomplete tree (window/group only) and fails even
+// though the control is on screen. The query uses the 150 ms messaging
+// timeout set by element() and its result is discarded.
 pub(super) fn active_window(
     screens: &[Screen],
     apps: &[String],
 ) -> Option<(WindowInfo, WindowIdentity)> {
+    if let Ok(system) = OwnedCF::system() {
+        let _ = system.copy_attribute(c"AXFocusedApplication");
+    }
     front_window(screens, apps, None, true)
 }
 
