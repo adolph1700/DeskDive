@@ -407,6 +407,10 @@ fn window_rect(dict: CFRef) -> Option<CGRect> {
     }
 }
 
+fn auxiliary_layer_zero(width: f64, height: f64, alpha: f64) -> bool {
+    width <= 0.0 || height <= 0.0 || alpha < 1.0
+}
+
 pub(super) fn pixel_bounds(screens: &[Screen], rect: CGRect) -> Option<Rect> {
     let screen = screens.iter().find(|s| s.points.is_intersects(&rect))?;
     let (x, y) = screen.to_pixels(rect.origin);
@@ -515,6 +519,7 @@ pub(super) fn front_window(
         .as_ref()
         .map(|_| unsafe { CGWindowLevelForKey(POP_UP_MENU_WINDOW_LEVEL_KEY) });
     let mut popup = None;
+    let mut fallback: Option<(i32, WindowInfo, WindowIdentity)> = None;
     let _pool = Pool::new();
     let list = window::copy_window_info(
         window::kCGWindowListOptionOnScreenOnly | window::kCGWindowListExcludeDesktopElements,
@@ -530,8 +535,21 @@ pub(super) fn front_window(
             let layer = msg!(layer, c"intValue", i32);
             if layer != 0 {
                 if let Some(p) = anchor
-                    && window_rect(*dict)?.contains(&p)
+                    && window_rect(*dict).is_some_and(|rect| rect.contains(&p))
                 {
+                    // A fully transparent surface (for example the
+                    // Accessibility hover-text window) is not visible and
+                    // cannot occlude the press. An empty rect cannot
+                    // contain the anchor either, so neither aborts the scan.
+                    let alpha = value(window::kCGWindowAlpha.cast());
+                    let alpha = if alpha.is_null() {
+                        1.0
+                    } else {
+                        msg!(alpha, c"doubleValue", f64)
+                    };
+                    if alpha <= 0.0 {
+                        continue;
+                    }
                     // Only the canvas is permanently mouse-transparent. A
                     // visible Pill or panel can still intercept the press.
                     let id = msg!(
@@ -570,14 +588,30 @@ pub(super) fn front_window(
             {
                 return None;
             }
-            let rect = window_rect(*dict)?;
+            // A same-app auxiliary surface (for example a web view's
+            // fading drag-preview window) can precede the real window in
+            // Quartz order. It is empty or semitransparent and cannot be
+            // the hit target, so keep scanning instead of giving up.
+            let Some(rect) = window_rect(*dict) else {
+                continue;
+            };
+            let alpha = value(window::kCGWindowAlpha.cast());
+            let alpha = if alpha.is_null() {
+                1.0
+            } else {
+                msg!(alpha, c"doubleValue", f64)
+            };
+            if auxiliary_layer_zero(rect.size.width, rect.size.height, alpha) {
+                continue;
+            }
             if !capture {
                 let workspace = msg!(class(c"NSWorkspace"), c"sharedWorkspace", objc::Id);
                 let front = msg!(workspace, c"frontmostApplication", objc::Id);
-                if msg!(front, c"processIdentifier", i32) != pid
-                    || anchor.is_some_and(|p| !rect.contains(&p))
-                {
+                if msg!(front, c"processIdentifier", i32) != pid {
                     return None;
+                }
+                if anchor.is_some_and(|p| !rect.contains(&p)) {
+                    continue;
                 }
             }
             let string = |key| {
@@ -592,11 +626,12 @@ pub(super) fn front_window(
             if semantic::app_excluded(apps, || app.as_deref()) {
                 return None;
             }
+            let title = string(window::kCGWindowName.cast()).unwrap_or_default();
             let info = WindowInfo {
                 editable: None,
                 id: id.to_string(),
                 title: if capture {
-                    string(window::kCGWindowName.cast()).unwrap_or_default()
+                    title.clone()
                 } else {
                     String::new()
                 },
@@ -607,10 +642,25 @@ pub(super) fn front_window(
                 process_id: Some(pid as u32),
                 ..WindowIdentity::from(&info)
             };
+            // An untitled layer-zero surface ahead of a titled window from
+            // the same process is auxiliary (for example a drag-preview
+            // window that has faded in). Prefer the real window below it;
+            // keep the untitled one only as a fallback.
+            if menu.is_none() && title.is_empty() {
+                if fallback.is_none() {
+                    fallback = Some((pid, info, identity));
+                }
+                continue;
+            }
+            if let Some((fallback_pid, _, _)) = &fallback
+                && pid != *fallback_pid
+            {
+                continue;
+            }
             return Some((info, identity));
         }
     }
-    None
+    fallback.map(|(_, info, identity)| (info, identity))
 }
 
 pub(super) fn preflight(driver: &MacDesktop, target: &TargetBinding) -> CheckResult {
@@ -688,6 +738,15 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn auxiliary_layer_zero_surfaces_are_skipped() {
+        // A web view's drag-preview window starts empty and semitransparent
+        // ahead of the real window in Quartz order.
+        assert!(auxiliary_layer_zero(0.0, 0.0, 0.765));
+        assert!(auxiliary_layer_zero(280.0, 168.0, 0.51));
+        assert!(!auxiliary_layer_zero(1440.0, 900.0, 1.0));
     }
 
     #[test]
