@@ -453,10 +453,36 @@ impl Dispatcher<'_> {
                     .as_str()
                     .filter(|v| matches!(*v, "2024-11-05" | "2025-03-26" | "2025-06-18"))
                     .unwrap_or("2025-11-25");
+                let instructions = concat!(
+                    "Observe before choosing a visual target. When locally enabled, group consecutive ",
+                    "inputs you can determine from the current view with desktop_act_batch. ",
+                    "Stop grouping when the next input depends on an unseen result. If the receipt is all you need, ",
+                    "omit return_observation. Otherwise request one observation at the end of the action or batch with ",
+                    "return_observation:true. A completed batch applies its whole sequence. After an abort or ",
+                    "missing observation, respect the applied prefix and never replay it. Honor local review, stop, ",
+                    "and physical takeover."
+                );
+                #[cfg(target_os = "macos")]
+                let instructions = format!(
+                    "{instructions} When you need to visually verify an action, request \
+                     return_observation:true with output:\"image\" in the same call. Use \
+                     output:\"text\" when reading visible wording alone is sufficient. With macOS \
+                     direct routing, use desktop_workflow for one or more known form stages up to \
+                     the next point where you need to inspect the screen. A final open-only stage \
+                     can navigate to the next form for inspection in the same call. To inspect \
+                     several known tabs or form openers before planning edits, use \
+                     desktop_inspect_views for one screenshot of each view in order. \
+                     A target like {{\"label\":\"Exact option\"}} resolves at the step that uses \
+                     it. For a known menu choice, click the menu, then click its named option in \
+                     the same batch if the controls support named targeting. You can likewise click \
+                     a known text field and type into it in one batch. Otherwise use observed \
+                     points. Enter, Return, Backspace, and Delete may request local confirmation."
+                );
                 Ok(json!({
                     "protocolVersion":version,
                     "capabilities":{"tools":{"listChanged":false}},
-                    "serverInfo":{"name":"deskdive","version":env!("CARGO_PKG_VERSION")}
+                    "serverInfo":{"name":"deskdive","version":env!("CARGO_PKG_VERSION")},
+                    "instructions":instructions
                 }))
             }
             "ping" => Ok(json!({})),
@@ -554,7 +580,7 @@ fn tools() -> Value {
     let update = json!({"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,
         "properties":{"ready":action,"block":block,"semantic_action":{"type":"object","required":["intent","target","expected_effect"],
             "properties":{"intent":{"type":"string","description":"Use open_url, launch_app, focus_window or clipboard_paste for native operations."},"target":text,"expected_effect":text}}}});
-    let returns = json!({"type":"boolean","default":false,"description":"Return a post-action observation for an applied point move, click, scroll, or guarded batch. Missing evidence does not undo input."});
+    let returns = json!({"type":"boolean","default":false,"description":"Return a post-action observation for an applied desktop input (move, click, scroll, drag, text, key) or guarded batch. Missing evidence does not undo input."});
     let capture_size = json!({"type":"array","items":positive,"minItems":2,"maxItems":2});
     let monitor = json!({"type":"string","minLength":1});
     let output = json!({"type":"string","enum":["image","text"],"default":"image","description":"Use local OCR for visible wording, image for layout."});
@@ -568,9 +594,9 @@ fn tools() -> Value {
                 "roi":rect,
                 "since_observation_id":{"type":"integer","minimum":0,"description":"Pass the latest observation ID from this connection to omit unchanged images."}
             }}},
-        {"name":"desktop_act","description":"Submit one action, guarded sequence of known steps, or update with the observed envelope. Uncertainty or local review stops a sequence; never replay an applied prefix. Guide blocks input and DryRun returns a plan.","inputSchema":{
+        {"name":"desktop_act","description":"Submit one action or update with the observed envelope. Use desktop_act_batch for a guarded sequence of known steps. Guide blocks input and DryRun returns a plan.","inputSchema":{
             "type":"object","properties":{
-                "envelope":envelope,"action":action,"update":update,"coordinates":coordinates,"steps":block,
+                "envelope":envelope,"action":action,"update":update,"coordinates":coordinates,
                 "request_id":{"type":"string","pattern":"^[0-9]+$","description":"Increasing ID for correlated actions, required for turn and hold controls."},
                 "post_action":{"type":"string","enum":["automatic","client_managed"],"default":"automatic","description":"For point moves, clicks and scrolls, client_managed skips optional verification. Local review and progress checks still apply."},
                 "return_observation":returns,"max_size":capture_size,"monitor_id":monitor
@@ -876,6 +902,9 @@ impl Dispatcher<'_> {
                     ));
                 }
                 let act: Act = params(args)?;
+                if name == "desktop_act" && act.steps.is_some() {
+                    return Err(error(-32602, "Use desktop_act_batch for steps"));
+                }
                 if name == "desktop_act_batch"
                     && (act.steps.is_none()
                         || act.request_id.is_some()
@@ -886,7 +915,7 @@ impl Dispatcher<'_> {
                 self.act(act).await
             }
             #[cfg(target_os = "macos")]
-            "desktop_form" | "desktop_workflow" | "desktop_inspect_views" => {
+            "desktop_workflow" | "desktop_inspect_views" => {
                 forms::call(self, name, args).await
             }
             "overlay_annotate" => self.annotate(params(args)?).await,

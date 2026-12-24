@@ -182,28 +182,51 @@ impl SubmitOptions {
         update: &Update,
     ) -> Result<(), HostError> {
         use crate::{control::Action, models::Target};
-        if self == Self::default()
-            || owner == Some(GrantOwner::Mcp)
-                && matches!(
-                    update,
-                    Update::Ready(
-                        Action::Move {
-                            target: Target::Point(_)
-                        } | Action::Click {
-                            target: Target::Point(_),
-                            ..
-                        } | Action::Scroll {
-                            target: Target::Point(_),
-                            ..
-                        }
-                    )
-                )
-        {
+        if self == Self::default() {
             return Ok(());
         }
-        Err(HostError::Invalid(
-            "Submission options require an MCP point move, click or scroll".into(),
-        ))
+        if owner != Some(GrantOwner::Mcp) {
+            return Err(HostError::Invalid(
+                "Submission options require an MCP desktop action".into(),
+            ));
+        }
+        let point_input = matches!(
+            update,
+            Update::Ready(
+                Action::Move {
+                    target: Target::Point(_)
+                } | Action::Click {
+                    target: Target::Point(_),
+                    ..
+                } | Action::Scroll {
+                    target: Target::Point(_),
+                    ..
+                }
+            )
+        );
+        if self.post_action != PostAction::Automatic && !point_input {
+            return Err(HostError::Invalid(
+                "post_action requires an MCP point move, click or scroll".into(),
+            ));
+        }
+        let desktop_input = point_input
+            || matches!(
+                update,
+                Update::Ready(
+                    Action::Move { .. }
+                        | Action::Click { .. }
+                        | Action::Scroll { .. }
+                        | Action::Drag { .. }
+                        | Action::Text(_)
+                        | Action::Key { .. }
+                )
+            );
+        if self.return_observation && !desktop_input {
+            return Err(HostError::Invalid(
+                "return_observation requires an MCP desktop action".into(),
+            ));
+        }
+        Ok(())
     }
 }
 

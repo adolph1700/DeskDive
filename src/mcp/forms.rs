@@ -5,46 +5,37 @@ use crate::control::ActionBlockStep;
 
 const MAX_FORM_STAGES: usize = 6;
 
-pub(super) fn tools(batch: &Value, target: &Value) -> [Value; 3] {
+pub(super) fn tools(batch: &Value, target: &Value) -> [Value; 2] {
     let envelope = &batch["envelope"];
     let observation_output = &batch["output"];
     let returns = &batch["return_observation"];
     let positive = json!({"type":"integer","minimum":1});
-    let form = json!({
-        "name":"desktop_form",
-        "description":"Open, fill, and optionally save a form in one guarded call using exact control labels, on macOS direct routing with action blocks enabled. Use open alone with return_observation:true to inspect an unfamiliar form. For known fields, group opening, filling, and saving in one call. Example fields: [{\"text\":{\"label\":\"Name\",\"value\":\"Alex\"}},{\"select\":{\"label\":\"Country\",\"option\":\"Canada\"}}]. Text inserts at the focused field, so use it for empty fields or an intentional insertion. Omit save to inspect first. Stops before unverified dependent steps or local review; never replay the applied prefix.",
-        "inputSchema":{"type":"object","additionalProperties":false,"properties":{
-            "open":{"description":"Optional opener: an exact control label or a label and visible row anchor such as {\"label\":\"Edit\",\"within\":\"Order 42\"}.",
-                 "anyOf":[{"type":"string","minLength":1},target]},
-            "scroll_to":{"type":"string","enum":["top","bottom"],
-                "description":"Jump the focused scroll area to this edge before the stage's opener or fields, using the normal Home or End key."},
-            "fields":{"type":"array","maxItems":ActionBlock::MAX_STEPS,
-                "description":"Ordered form inputs using exact labels. Text inserts at the focused field; use it for an empty field or intentional insertion.","items":{
-                "type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,
-                "properties":{
-                    "text":{"type":"object","additionalProperties":false,"required":["label","value"],
-                        "properties":{"label":{"type":"string","minLength":1},"value":{"type":"string","minLength":1}}},
-                    "select":{"type":"object","additionalProperties":false,"required":["label","option"],
-                        "properties":{"label":{"type":"string","minLength":1},"option":{"type":"string","minLength":1}}},
-                     "click":{"type":"object","additionalProperties":false,"required":["label"],
-                         "properties":{"label":{"type":"string","minLength":1}}},
-                     "scroll_to":{"type":"string","enum":["top","bottom"],
-                         "description":"Jump to an edge of the focused scroll area before the next operation or save."},
-                    "scroll":{"type":"object","additionalProperties":false,"required":["direction","lines"],
-                        "properties":{"direction":{"type":"string","enum":["up","down"]},
-                            "lines":{"type":"integer","minimum":1,"maximum":20,
-                                "description":"Wheel lines; not pixels. Use before save when it is below or above the viewport."}}}
-                }
-            }},
-            "save":{"type":"string","minLength":1,"description":"Optional exact label of the save or apply button."},
-            "save_expect_text":{"type":"string","minLength":1,"maxLength":160,
-                "description":"Optional exact visible confirmation line expected to appear after save. Use only when you know the wording. The step stops without clicking if the line is already visible."},
-            "envelope":envelope,"return_observation":returns,"output":observation_output,
-            "max_size":{"type":"array","items":positive,"minItems":2,"maxItems":2},
-            "monitor_id":{"type":"string","minLength":1}
-        }}
-    });
-    let opener = &form["inputSchema"]["properties"]["open"];
+    let open = json!({"description":"Optional opener: an exact control label or a label and visible row anchor such as {\"label\":\"Edit\",\"within\":\"Order 42\"}.",
+        "anyOf":[{"type":"string","minLength":1},target]});
+    let scroll_to = json!({"type":"string","enum":["top","bottom"],
+        "description":"Jump the focused scroll area to this edge before the stage's opener or fields, using the normal Home or End key."});
+    let fields = json!({"type":"array","maxItems":ActionBlock::MAX_STEPS,
+        "description":"Ordered form inputs using exact labels. Text inserts at the focused field; use it for an empty field or intentional insertion.",
+        "items":{
+            "type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,
+            "properties":{
+                "text":{"type":"object","additionalProperties":false,"required":["label","value"],
+                    "properties":{"label":{"type":"string","minLength":1},"value":{"type":"string","minLength":1}}},
+                "select":{"type":"object","additionalProperties":false,"required":["label","option"],
+                    "properties":{"label":{"type":"string","minLength":1},"option":{"type":"string","minLength":1}}},
+                "click":{"type":"object","additionalProperties":false,"required":["label"],
+                    "properties":{"label":{"type":"string","minLength":1}}},
+                "scroll_to":{"type":"string","enum":["top","bottom"],
+                    "description":"Jump to an edge of the focused scroll area before the next operation or save."},
+                "scroll":{"type":"object","additionalProperties":false,"required":["direction","lines"],
+                    "properties":{"direction":{"type":"string","enum":["up","down"]},
+                        "lines":{"type":"integer","minimum":1,"maximum":20,
+                            "description":"Wheel lines; not pixels. Use before save when it is below or above the viewport."}}}
+            }
+        }});
+    let save = json!({"type":"string","minLength":1,"description":"Optional exact label of the save or apply button."});
+    let save_expect_text = json!({"type":"string","minLength":1,"maxLength":160,
+        "description":"Optional exact visible confirmation line expected to appear after save. Use only when you know the wording. The step stops without clicking if the line is already visible."});
     let inspection_opener = json!({"anyOf":[{"type":"string","minLength":1},{
         "type":"object","additionalProperties":false,"required":["label"],
         "properties":{"label":{"type":"string","minLength":1},
@@ -61,28 +52,26 @@ pub(super) fn tools(batch: &Value, target: &Value) -> [Value; 3] {
         }}
     });
     let stage = json!({"type":"object","additionalProperties":false,"properties":{
-        "open":opener,
-        "scroll_to":form["inputSchema"]["properties"]["scroll_to"],
-        "fields":form["inputSchema"]["properties"]["fields"],
-        "save":form["inputSchema"]["properties"]["save"],
-        "save_expect_text":form["inputSchema"]["properties"]["save_expect_text"]
+        "open":open,
+        "scroll_to":scroll_to,
+        "fields":fields,
+        "save":save,
+        "save_expect_text":save_expect_text
     }});
 
     let workflow = json!({
         "name":"desktop_workflow",
-        "description":"Open, fill, or save macOS forms by exact labels in one guarded call when action blocks are enabled. Group known operations up to the next decision and use return_observation:true for the final view. If a known opener is above a scrolled form, use scroll_to:\"top\" in its stage before open. If save is below the viewport, place {\"scroll_to\":\"bottom\"} at the end of fields. Use desktop_inspect_views to plan from multiple views. On uncertainty, review, or target loss, the tail stops. Never replay the applied prefix.",
+        "description":"Open, fill, or save one or more macOS forms by exact control labels in one guarded call, with direct routing and action blocks enabled. Use one stage with open and return_observation:true to inspect an unfamiliar form, or group known stages up to the next decision. Example stage fields: [{\"text\":{\"label\":\"Name\",\"value\":\"Alex\"}},{\"select\":{\"label\":\"Country\",\"option\":\"Canada\"}}]. Text inserts at the focused field, so use it for empty fields or intentional insertion. Omit save to inspect first. If a known opener is above a scrolled form, use scroll_to:\"top\" in its stage before open. If save is below the viewport, place {\"scroll_to\":\"bottom\"} at the end of fields. Use desktop_inspect_views to capture multiple views before editing. On uncertainty, review, or target loss, the tail stops. Never replay the applied prefix.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["stages"],"properties":{
             "stages":{"type":"array","minItems":1,"maxItems":MAX_FORM_STAGES,
                 "description":format!("The combined stages may generate at most {} ordinary input steps.", ActionBlock::MAX_STEPS),
                 "items":stage},
             "envelope":envelope,"return_observation":returns,"output":observation_output,
-            "observe_each_stage":{"type":"boolean","default":false,
-                "description":"With return_observation:true and image output, capture each open-only stage in the observed window. Start with desktop_observe. Earlier views are for planning; only the last completed view is current."},
             "max_size":{"type":"array","items":positive,"minItems":2,"maxItems":2},
             "monitor_id":{"type":"string","minLength":1}
         }}
     });
-    [form, workflow, inspection]
+    [workflow, inspection]
 }
 
 #[derive(Deserialize)]
@@ -264,10 +253,6 @@ fn form_operations(
     Ok(steps)
 }
 
-fn form_steps(fields: &mut serde_json::Map<String, Value>) -> Result<ActionBlock, Value> {
-    ActionBlock::new(form_operations(fields)?).map_err(control_error)
-}
-
 fn workflow_steps(fields: &mut serde_json::Map<String, Value>) -> Result<ActionBlock, Value> {
     let stages: Vec<serde_json::Map<String, Value>> = params(
         fields
@@ -303,17 +288,6 @@ pub(super) async fn call(
     args: Value,
 ) -> Result<Value, Value> {
     let mut fields = args.as_object().cloned().expect("validated arguments");
-    if tool != "desktop_workflow" && fields.contains_key("observe_each_stage") {
-        return Err(error(
-            -32602,
-            "observe_each_stage requires desktop_workflow",
-        ));
-    }
-    let stages = fields
-        .remove("observe_each_stage")
-        .map(params::<bool>)
-        .transpose()?
-        .unwrap_or(false);
     if tool == "desktop_inspect_views" {
         let views: Vec<Value> = params(
             fields
@@ -332,22 +306,7 @@ pub(super) async fn call(
         );
         return inspect(dispatcher, fields).await;
     }
-    if stages {
-        if tool != "desktop_workflow"
-            || fields.remove("return_observation") != Some(Value::Bool(true))
-        {
-            return Err(error(
-                -32602,
-                "Stage observations require desktop_workflow and return_observation:true",
-            ));
-        }
-        return inspect(dispatcher, fields).await;
-    }
-    let steps = if tool == "desktop_workflow" {
-        workflow_steps(&mut fields)?
-    } else {
-        form_steps(&mut fields)?
-    };
+    let steps = workflow_steps(&mut fields)?;
     validate_capture_fields(&fields, true)?;
     let mut act: Act = params(Value::Object(fields))?;
     act.steps = Some(steps);
@@ -586,7 +545,12 @@ fn stopped(
 mod tests {
     use super::*;
     #[test]
-    fn forms_expand_into_the_same_bounded_block_as_elementary_steps() {
+    fn workflow_stage_expands_into_the_same_bounded_block_as_elementary_steps() {
+        let form_steps = |fields: &mut serde_json::Map<String, Value>| {
+            let mut wrapper = serde_json::Map::new();
+            wrapper.insert("stages".into(), json!([Value::Object(fields.clone())]));
+            workflow_steps(&mut wrapper)
+        };
         let mut args = json!({
             "open":{"label":"Edit","within":"Row 42"},
             "fields":[
@@ -594,12 +558,10 @@ mod tests {
                 {"select":{"label":"Theme","option":"Dark"}},
                 {"click":{"label":"Compact layout"}}
             ],
-            "save":"Apply",
-            "observe":true
+            "save":"Apply"
         });
         let fields = args.as_object_mut().unwrap();
         let block = form_steps(fields).unwrap();
-        assert_eq!(fields, json!({"observe":true}).as_object().unwrap());
         assert_eq!(block.steps().len(), 7);
         assert!(matches!(
             &block.steps()[0],

@@ -411,6 +411,10 @@ fn auxiliary_layer_zero(width: f64, height: f64, alpha: f64) -> bool {
     width <= 0.0 || height <= 0.0 || alpha < 1.0
 }
 
+fn is_cursor_window(layer: i32, cursor_level: i32, owner: Option<&str>, name: Option<&str>) -> bool {
+    layer == cursor_level && owner == Some("Window Server") && name == Some("Cursor")
+}
+
 pub(super) fn pixel_bounds(screens: &[Screen], rect: CGRect) -> Option<Rect> {
     let screen = screens.iter().find(|s| s.points.is_intersects(&rect))?;
     let (x, y) = screen.to_pixels(rect.origin);
@@ -520,6 +524,8 @@ pub(super) fn front_window(
         fn CGWindowLevelForKey(key: i32) -> i32;
     }
     const POP_UP_MENU_WINDOW_LEVEL_KEY: i32 = 11;
+    const CURSOR_WINDOW_LEVEL_KEY: i32 = 19;
+    let cursor_level = unsafe { CGWindowLevelForKey(CURSOR_WINDOW_LEVEL_KEY) };
     let menu = if !capture && anchor.is_some() {
         super::native_control::menu_click()
     } else {
@@ -574,10 +580,38 @@ pub(super) fn front_window(
                     if pid as u32 == std::process::id() && HUD.lock().ok()?.snapshot()?.0[0] == id {
                         continue;
                     }
+                    // macOS renders the hardware/software pointer as an on-screen
+                    // Window Server layer (kCGCursorWindowLevel, "Cursor"). It
+                    // sits over whatever target the pointer is currently hovering
+                    // and cannot occlude a click.
+                    let string = |key| {
+                        let text = msg!(value(key), c"UTF8String", *const c_char);
+                        (!text.is_null())
+                            .then(|| CStr::from_ptr(text).to_string_lossy().into_owned())
+                    };
+                    if is_cursor_window(
+                        layer,
+                        cursor_level,
+                        string(window::kCGWindowOwnerName.cast()).as_deref(),
+                        string(window::kCGWindowName.cast()).as_deref(),
+                    ) {
+                        continue;
+                    }
                     // The exact AX menu option is checked immediately before
                     // press. Here pin the one native popup hit at that point,
                     // and verify its owner against the foreground below.
                     if Some(layer) != menu_level || popup.replace((pid, id)).is_some() {
+                        if !capture {
+                            tracing::warn!(
+                                kind = "occluding_window",
+                                pid,
+                                window_id = id,
+                                layer,
+                                alpha,
+                                ?menu_level,
+                                "front_window_unavailable"
+                            );
+                        }
                         return None;
                     }
                 }
@@ -617,8 +651,28 @@ pub(super) fn front_window(
             if !capture {
                 let workspace = msg!(class(c"NSWorkspace"), c"sharedWorkspace", objc::Id);
                 let front = msg!(workspace, c"frontmostApplication", objc::Id);
-                if msg!(front, c"processIdentifier", i32) != pid {
-                    return None;
+                let ns_pid = msg!(front, c"processIdentifier", i32);
+                if ns_pid != pid {
+                    // NSWorkspace can report a stale frontmost app on a worker
+                    // without a running AppKit event loop. Confirm with AX
+                    // synchronously before refusing; never accept a mismatch.
+                    let ax_pid = ax_focused_pid();
+                    if ax_pid != Some(pid) {
+                        tracing::warn!(
+                            kind = "frontmost_mismatch",
+                            window_pid = pid,
+                            nsworkspace_pid = ns_pid,
+                            ?ax_pid,
+                            "front_window_unavailable"
+                        );
+                        return None;
+                    }
+                    tracing::warn!(
+                        kind = "nsworkspace_stale",
+                        window_pid = pid,
+                        nsworkspace_pid = ns_pid,
+                        "front_window_ax_confirmed"
+                    );
                 }
                 if anchor.is_some_and(|p| !rect.contains(&p)) {
                     continue;
@@ -673,8 +727,19 @@ pub(super) fn front_window(
     fallback.map(|(_, info, identity)| (info, identity))
 }
 
+fn ax_focused_pid() -> Option<i32> {
+    let system = OwnedCF::system().ok()?;
+    let (status, value) = system.copy_attribute(c"AXFocusedApplication").ok()?;
+    let app = protected::ax_focused_application(status, value)
+        .ok()?
+        .element()
+        .ok()?;
+    app.pid().ok()
+}
+
 pub(super) fn preflight(driver: &MacDesktop, target: &TargetBinding) -> CheckResult {
     let Ok(displays) = screens() else {
+        tracing::warn!(kind = "screens_failed", "preflight_unavailable");
         return CheckResult::Unavailable;
     };
     let Some(pin) = driver
@@ -683,6 +748,11 @@ pub(super) fn preflight(driver: &MacDesktop, target: &TargetBinding) -> CheckRes
         .into_iter()
         .find(|m| m.observation_id == target.observation.observation_id.get())
     else {
+        tracing::warn!(
+            kind = "missing_metadata",
+            observation_id = target.observation.observation_id.get(),
+            "preflight_unavailable"
+        );
         return CheckResult::Unavailable;
     };
     if !displays.iter().map(Screen::info).eq(pin.monitors) {
@@ -757,6 +827,34 @@ mod tests {
         assert!(auxiliary_layer_zero(0.0, 0.0, 0.765));
         assert!(auxiliary_layer_zero(280.0, 168.0, 0.51));
         assert!(!auxiliary_layer_zero(1440.0, 900.0, 1.0));
+    }
+
+    #[test]
+    fn window_server_cursor_is_not_an_occluder() {
+        assert!(is_cursor_window(
+            2_147_483_630,
+            2_147_483_630,
+            Some("Window Server"),
+            Some("Cursor")
+        ));
+        assert!(!is_cursor_window(
+            2_147_483_630,
+            2_147_483_630,
+            Some("Other App"),
+            Some("Cursor")
+        ));
+        assert!(!is_cursor_window(
+            2_147_483_630,
+            2_147_483_630,
+            Some("Window Server"),
+            Some("Menubar")
+        ));
+        assert!(!is_cursor_window(
+            101,
+            2_147_483_630,
+            Some("Window Server"),
+            Some("Cursor")
+        ));
     }
 
     #[test]

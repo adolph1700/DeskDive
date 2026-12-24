@@ -118,12 +118,28 @@ async fn handshake_and_tool_discovery_are_one_frame_per_request_and_silent_for_n
             assert!(!declarations.contains(name), "MCP advertised {name}");
         }
         let tools = tools.as_array().unwrap();
-        assert_eq!(tools.len(), if cfg!(target_os = "macos") { 10 } else { 7 });
+        assert_eq!(tools.len(), if cfg!(target_os = "macos") { 9 } else { 7 });
         assert!(tools.iter().any(|tool| tool["name"] == "desktop_act_batch"));
-        for name in ["desktop_form", "desktop_workflow", "desktop_inspect_views"] {
+        assert!(
+            !tools.iter().any(|tool| tool["name"] == "desktop_form"),
+            "desktop_form should be merged into desktop_workflow"
+        );
+        for name in ["desktop_workflow", "desktop_inspect_views"] {
             assert_eq!(
                 tools.iter().any(|tool| tool["name"] == name),
                 cfg!(target_os = "macos")
+            );
+        }
+        if cfg!(target_os = "macos") {
+            let workflow = tools
+                .iter()
+                .find(|tool| tool["name"] == "desktop_workflow")
+                .unwrap();
+            assert!(
+                workflow["inputSchema"]["properties"]
+                    .get("observe_each_stage")
+                    .is_none(),
+                "observe_each_stage should be removed in favor of desktop_inspect_views"
             );
         }
         for name in [
@@ -146,6 +162,10 @@ async fn handshake_and_tool_discovery_are_one_frame_per_request_and_silent_for_n
                 assert_eq!(properties["return_observation"]["default"], false);
                 assert_eq!(properties["request_id"]["type"], "string");
                 assert!(properties["coordinates"].is_object());
+                assert!(
+                    properties.get("steps").is_none(),
+                    "desktop_act should not advertise steps; use desktop_act_batch"
+                );
                 for action in [
                     "text",
                     "key",
@@ -1175,6 +1195,11 @@ async fn invalid_post_action_options_are_rejected_before_submission() {
             "desktop_observe",
             json!({"post_action":"client_managed"}),
         ),
+        call(
+            5,
+            "desktop_act",
+            json!({"steps":[{"wait":{"ms":10}}]}),
+        ),
     ];
     for update in [
         json!({"ready":{"move":{"target":{"query":"File"}}}}),
@@ -1188,9 +1213,13 @@ async fn invalid_post_action_options_are_rejected_before_submission() {
             "desktop_act",
             json!({"update":update, "post_action":"client_managed"}),
         ));
-        if update.get("block").is_some() {
-            continue;
-        }
+    }
+    for update in [
+        json!({"ready":{"wait":{"secs":0,"nanos":1000}}}),
+        json!({"ready":{"inspect":{"target":{"query":"File"}}}}),
+        json!({"ready":{"circle":{"center":point,"radius_px":5.0}}}),
+        json!({"semantic_action":{"intent":"launch_app","target":"Notes","expected_effect":"opened"}}),
+    ] {
         requests.push(call(
             requests.len() as i64 + 1,
             "desktop_act",
@@ -1198,6 +1227,52 @@ async fn invalid_post_action_options_are_rejected_before_submission() {
         ));
     }
     assert_invalid_before_submit(&requests).await;
+}
+
+#[tokio::test]
+async fn return_observation_succeeds_for_non_point_desktop_inputs() {
+    let point = json!({"point":{"x":0.25,"y":0.5}});
+    let cases = [
+        json!({"text":"hello"}),
+        json!({"key":{"chord":["Right"]}}),
+        json!({"drag":{"from":point,"to":{"point":{"x":0.5,"y":0.5}}}}),
+        json!({"click":{"target":{"query":"File"},"button":"left","count":1}}),
+    ];
+    for action in cases {
+        for remote in [false, true] {
+            let io = Arc::new(Harness::default());
+            let control = io.start().await;
+            let replies = exchange_on(
+                &control,
+                remote,
+                &[
+                    call(1, "desktop_observe", json!({})),
+                    call(
+                        2,
+                        "desktop_act",
+                        json!({"action":action, "return_observation":true}),
+                    ),
+                ],
+            )
+            .await;
+            let result = &replies[1]["result"];
+            assert!(
+                replies[1].get("error").is_none(),
+                "action={action} remote={remote} reply={:?}",
+                replies[1]
+            );
+            assert_eq!(
+                result["content"][1]["mimeType"], "image/jpeg",
+                "action={action} remote={remote} result={result}"
+            );
+            let meta: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert!(
+                meta["observation"]["observation_id"].as_u64() > Some(1),
+                "action={action} remote={remote} meta={meta}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

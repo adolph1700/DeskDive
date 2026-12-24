@@ -390,7 +390,7 @@ impl Work {
                     );
                 };
                 let index = match candidates.len() {
-                    0 => return Err(ModelError::Protocol("Target not found".into()).into()),
+                    0 => return Err(target_not_found(goal, endpoint).into()),
                     _ => {
                         let input = RerankInput::grounded(query, frame, &candidates);
                         match self
@@ -417,9 +417,7 @@ impl Work {
             }
             Some(MotorEvent::Finished { status }) => match status {
                 MotorStatus::Completed => Ok(None),
-                MotorStatus::TargetNotFound => {
-                    Err(ModelError::Protocol("Target not found".into()).into())
-                }
+                MotorStatus::TargetNotFound => Err(target_not_found(goal, endpoint).into()),
                 MotorStatus::Cancelled => Err(ModelError::Cancelled.into()),
             },
             event => Ok(event),
@@ -940,5 +938,90 @@ impl Trajectory {
             }
         }
         Ok(ApplyOutcome::Continue)
+    }
+}
+
+fn target_not_found(goal: &MotorGoal, endpoint: usize) -> ModelError {
+    let target = match goal {
+        MotorGoal::Move { query }
+        | MotorGoal::Click { query, .. }
+        | MotorGoal::Locate { query }
+        | MotorGoal::Scroll { target: query, .. } => query,
+        MotorGoal::Drag { from, to } => {
+            if endpoint == 0 {
+                from
+            } else {
+                to
+            }
+        }
+    };
+    let description = describe_target(target);
+    ModelError::Protocol(format!("Target not found: {description}"))
+}
+
+fn describe_target(target: &Target) -> String {
+    match target {
+        Target::Point(point) => format!("point ({:.3}, {:.3})", point.x, point.y),
+        Target::Node(node) => format!("node {node}"),
+        Target::Query(query) => {
+            if let Some(json) = query.strip_prefix("label_in:")
+                && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(json)
+                && let (Some(label), Some(within)) = (
+                    parsed.get("label").and_then(serde_json::Value::as_str),
+                    parsed.get("within").and_then(serde_json::Value::as_str),
+                )
+            {
+                return format!("label {label:?} within {within:?}");
+            }
+            if let Some(label) = query.strip_prefix("label:") {
+                return format!("label {:?}", truncate_target(label));
+            }
+            truncate_target(query)
+        }
+    }
+}
+
+fn truncate_target(text: &str) -> String {
+    const MAX_CHARS: usize = 120;
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(MAX_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
+#[cfg(test)]
+mod target_error_tests {
+    use super::*;
+
+    #[test]
+    fn target_not_found_includes_label_and_scope() {
+        let goal = MotorGoal::Click {
+            query: Target::Query(r#"label_in:{"label":"Edit","within":"T-205"}"#.into()),
+            button: MouseButton::Left,
+            count: 1,
+        };
+        assert_eq!(
+            target_not_found(&goal, 0).to_string(),
+            r#"Invalid model response: Target not found: label "Edit" within "T-205""#
+        );
+    }
+
+    #[test]
+    fn target_not_found_handles_plain_and_drag_endpoints() {
+        let drag = MotorGoal::Drag {
+            from: Target::Query("label:Source".into()),
+            to: Target::Point(NormPoint { x: 0.25, y: 0.5 }),
+        };
+        assert_eq!(
+            target_not_found(&drag, 0).to_string(),
+            r#"Invalid model response: Target not found: label "Source""#
+        );
+        assert_eq!(
+            target_not_found(&drag, 1).to_string(),
+            "Invalid model response: Target not found: point (0.250, 0.500)"
+        );
     }
 }

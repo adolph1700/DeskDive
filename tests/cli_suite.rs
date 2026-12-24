@@ -2573,7 +2573,7 @@ fn assert_desktop_mcp_tools(reply: &serde_json::Value) {
         "session_stop",
     ];
     if cfg!(target_os = "macos") {
-        expected.extend(["desktop_form", "desktop_inspect_views", "desktop_workflow"]);
+        expected.extend(["desktop_inspect_views", "desktop_workflow"]);
         expected.sort_unstable();
     }
     assert_eq!(names, expected);
