@@ -1891,7 +1891,6 @@ async fn overlay_custom_art_cannot_change_trusted_decisions() {
         (
             frame.layout.confirm,
             OverlayEvent::ConfirmClicked(ReviewActivation {
-                released_at: None,
                 review_id: 42,
                 presentation_id: 41,
                 verified_origin: true,

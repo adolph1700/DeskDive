@@ -401,8 +401,6 @@ trait Surfaces {
     fn set_visibility_hook(&mut self, _hook: crate::desktop::x11::HideHook) -> ResultOf<()> {
         Ok(())
     }
-    #[cfg(windows)]
-    fn review_button(&mut self, _button: Option<Rect>) {}
     fn review_scroll_hit(&mut self, _hit: Option<(u64, Rect)>) {}
     fn permission_scroll_hit(&mut self, _hit: (u64, Rect)) {
         self.review_scroll_hit(None);
@@ -961,8 +959,6 @@ impl TrustedPresentation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReviewActivation {
-    /// Verified physical button-up, when the platform confirms on release.
-    pub released_at: Option<Instant>,
     pub review_id: u64,
     pub presentation_id: u64,
     pub verified_origin: bool,

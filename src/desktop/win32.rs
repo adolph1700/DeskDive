@@ -30,9 +30,7 @@ use windows_sys::{
 use super::*;
 pub(super) use focus::{excluded_class, foreground_identity};
 use gdi::{Dib, PhysicalPixels};
-pub(crate) use input::{
-    ReviewScrollHit, is_own_input, take_overlay_press, take_overlay_release, take_overlay_wheel,
-};
+pub(crate) use input::{ReviewScrollHit, is_own_input, take_overlay_press, take_overlay_wheel};
 
 pub(crate) const PILL_PROPERTY: PCWSTR = w!("DeskDive.Pill");
 /// Published by the HUD only for a displayed scrollable trusted card.

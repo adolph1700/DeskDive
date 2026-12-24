@@ -858,7 +858,6 @@ impl PillLayout {
             }
             if hit(self.confirm) {
                 return Some(ConfirmClicked(ReviewActivation {
-                    released_at: None,
                     review_id: p.review_id,
                     presentation_id: p.presentation_id,
                     verified_origin: source == crate::desktop::InputSource::Physical,

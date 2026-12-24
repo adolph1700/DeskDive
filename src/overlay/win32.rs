@@ -64,35 +64,9 @@ struct Pending {
     face: Option<FaceKind>,
     tracking: HWND,
     high_surrogate: Option<u16>,
-    confirm: Option<Rect>,
-    pressed_confirm: Option<(i32, i32, Instant)>,
 }
 
 impl Pending {
-    fn arm_confirm(&mut self, x: i32, y: i32, at: Instant) -> bool {
-        self.pressed_confirm = self
-            .confirm
-            .filter(|r| r.contains(x, y))
-            .map(|_| (x, y, at));
-        self.pressed_confirm.is_some()
-    }
-
-    fn finish_confirm(&mut self, x: i32, y: i32, release: Option<Instant>) {
-        if let Some((px, py, at)) = self.pressed_confirm.take()
-            && let Some(up) = release
-            && up >= at
-            && self.confirm.is_some_and(|r| r.contains(x, y))
-        {
-            // Retain the down timestamp for the native stale-card and settle checks.
-            self.inputs.push(UiInput::ConfirmRelease {
-                x: px,
-                y: py,
-                pressed_at: at,
-                released_at: up,
-            });
-        }
-    }
-
     fn character(&mut self, unit: u16) {
         if (0xd800..=0xdbff).contains(&unit) {
             self.high_surrogate = Some(unit);
@@ -158,10 +132,6 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     emit(UiInput::PanelClick(x, y));
                 } else if let Some(p) = global() {
                     unsafe { SetCapture(hwnd) };
-                    // Only Run waits for release. Stop and Cancel remain immediate.
-                    if PENDING.with_borrow_mut(|s| s.arm_confirm(x, y, at)) {
-                        return 0;
-                    }
                     emit(UiInput::Click(
                         x,
                         y,
@@ -223,9 +193,6 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             if panel {
                 emit(UiInput::PanelDrag(x, y, true));
             } else if let Some(p) = global() {
-                let release = crate::desktop::win32::take_overlay_release(hwnd, x, y)
-                    .filter(|_| unsafe { GetCapture() } == hwnd && accepts(x, y));
-                PENDING.with_borrow_mut(|s| s.finish_confirm(x, y, release));
                 emit(UiInput::Release(p.x, p.y));
             }
             // ReleaseCapture synchronously sends WM_CAPTURECHANGED. Finish
@@ -235,7 +202,6 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
         }
         WM_CAPTURECHANGED if pill => {
-            PENDING.with_borrow_mut(|s| s.pressed_confirm = None);
             emit(UiInput::CancelDrag);
         }
         WM_RBUTTONUP if pill && !is_own_input() => emit(UiInput::TogglePanel),
@@ -693,13 +659,6 @@ impl Windows {
 }
 
 impl Surfaces for Windows {
-    fn review_button(&mut self, button: Option<Rect>) {
-        PENDING.with_borrow_mut(|s| {
-            s.pressed_confirm = None;
-            s.confirm = button;
-        });
-    }
-
     fn confirm_pill_visible(&mut self) -> ResultOf<()> {
         flush()?;
         if unsafe { IsWindowVisible(self.pill.hwnd) } == 0 {
@@ -897,7 +856,6 @@ impl Surfaces for Windows {
 
     fn set_visible(&mut self, visible: bool) -> Result<(), OverlayError> {
         if !visible {
-            PENDING.with_borrow_mut(|s| s.pressed_confirm = None);
             self.review_scroll_hit(None);
         }
         if self.visible == visible {
@@ -1098,33 +1056,6 @@ mod tests {
         });
         hud.present(scene).await.unwrap();
         assert!(displayed().is_none());
-    }
-
-    #[test]
-    fn run_requires_a_matching_physical_release_on_the_same_button() {
-        let mut state = Pending {
-            confirm: Some(Rect {
-                x: 10,
-                y: 20,
-                width: 80,
-                height: 30,
-            }),
-            ..Default::default()
-        };
-        let at = Instant::now();
-        assert!(!state.arm_confirm(0, 0, at));
-        assert!(state.arm_confirm(20, 30, at));
-        assert!(state.inputs.is_empty());
-        state.finish_confirm(20, 30, None);
-        state.finish_confirm(20, 30, Some(at));
-        assert!(state.arm_confirm(20, 30, at));
-        state.finish_confirm(100, 30, Some(at));
-        assert!(state.inputs.is_empty());
-        assert!(state.arm_confirm(20, 30, at));
-        state.finish_confirm(32, 31, Some(at + Duration::from_millis(80)));
-        state.finish_confirm(32, 31, Some(at));
-        assert!(matches!(state.inputs.as_slice(),
-            [UiInput::ConfirmRelease { x: 20, y: 30, pressed_at, released_at }] if *pressed_at == at && *released_at == at + Duration::from_millis(80)));
     }
 
     #[test]

@@ -185,7 +185,6 @@ mod native {
     // A later mouse-down must not overwrite an earlier Stop or Cancel
     // while the HUD thread is still waiting to dispatch its messages.
     static OVERLAY_PRESSES: Mutex<VecDeque<OverlayPress>> = Mutex::new(VecDeque::new());
-    static OVERLAY_RELEASES: Mutex<VecDeque<OverlayPress>> = Mutex::new(VecDeque::new());
 
     static REVIEW_WHEELS: Mutex<VecDeque<ReviewWheel>> = Mutex::new(VecDeque::new());
 
@@ -214,19 +213,6 @@ mod native {
     }
 
     pub(crate) fn take_overlay_press(hwnd: HWND, x: i32, y: i32) -> Option<Instant> {
-        take_edge(&OVERLAY_PRESSES, hwnd, x, y)
-    }
-
-    pub(crate) fn take_overlay_release(hwnd: HWND, x: i32, y: i32) -> Option<Instant> {
-        take_edge(&OVERLAY_RELEASES, hwnd, x, y)
-    }
-
-    fn take_edge(
-        queue: &Mutex<VecDeque<OverlayPress>>,
-        hwnd: HWND,
-        x: i32,
-        y: i32,
-    ) -> Option<Instant> {
         let mut point = POINT { x, y };
         unsafe {
             if InSendMessageEx(null()) != ISMEX_NOSEND
@@ -235,7 +221,7 @@ mod native {
                 return None;
             }
             overlay_presses::take(
-                &mut queue.lock().unwrap(),
+                &mut OVERLAY_PRESSES.lock().unwrap(),
                 hwnd as usize,
                 GetMessageTime() as u32,
                 point.x,
@@ -566,15 +552,9 @@ mod native {
                         .map(|_pixels| unsafe { WindowFromPoint(event.pt) })
                         .unwrap_or(null_mut());
                     let on_overlay = unsafe { !GetPropW(window, PILL_PROPERTY).is_null() };
-                    if button == MouseButton::Left && on_overlay && origin == InputSource::Physical
-                    {
-                        let queue = if message == WM_LBUTTONDOWN {
-                            &OVERLAY_PRESSES
-                        } else {
-                            &OVERLAY_RELEASES
-                        };
+                    if message == WM_LBUTTONDOWN && on_overlay && origin == InputSource::Physical {
                         overlay_presses::record(
-                            &mut queue.lock().unwrap(),
+                            &mut OVERLAY_PRESSES.lock().unwrap(),
                             OverlayPress {
                                 window: window as usize,
                                 time: event.time,
