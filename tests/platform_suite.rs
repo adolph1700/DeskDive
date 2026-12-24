@@ -455,6 +455,7 @@ async fn overlay_rasterizes_four_shapes_and_hides_nested_captures() {
     assert_eq!(
         events.next().await.unwrap().unwrap(),
         OverlayEvent::ConfirmClicked(ReviewActivation {
+            released_at: None,
             review_id: 23,
             presentation_id: 123,
             verified_origin: true,
@@ -497,6 +498,7 @@ fn review_countdown_and_buttons_never_confirm_a_timeout() {
     assert_eq!(
         hit(layout.confirm.unwrap(), now),
         Some(OverlayEvent::ConfirmClicked(ReviewActivation {
+            released_at: None,
             review_id: 23,
             presentation_id: 123,
             verified_origin: true
@@ -1682,6 +1684,7 @@ mod x11_tests {
         assert_eq!(
             next_overlay(&mut events).await,
             OverlayEvent::ConfirmClicked(ReviewActivation {
+                released_at: None,
                 review_id: 41,
                 presentation_id: 141,
                 verified_origin: false

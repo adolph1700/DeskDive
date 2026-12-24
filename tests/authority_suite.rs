@@ -199,6 +199,7 @@ async fn old_confirmation_cannot_spend_the_new_review_grant() {
     let fresh = open_review().await;
     assert_ne!(old.presentation_id, fresh.presentation_id);
     io.hud.push(OverlayEvent::ConfirmClicked(ReviewActivation {
+        released_at: None,
         review_id: fresh.review_id,
         presentation_id: old.presentation_id,
         verified_origin: true,
@@ -249,6 +250,7 @@ async fn client_managed_review_keeps_its_pin_and_deadline_after_the_caller_leave
         );
         assert!(reply.observation.is_none());
         io.hud.push(OverlayEvent::ConfirmClicked(ReviewActivation {
+            released_at: None,
             review_id: prompt.review_id,
             presentation_id: prompt.presentation_id,
             verified_origin: false,

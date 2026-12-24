@@ -56,6 +56,10 @@ pub(super) struct Pending {
     pub(super) withdrawn: bool,
     /// Reserved for the interval between physical acceptance and dispatch.
     rechecking: bool,
+    pub(super) released_at: Option<Instant>,
+    // The input stream can deliver button-up and movement before the HUD
+    // identifies which release actually confirmed this review.
+    pub(super) after_button_up: Option<Vec<InputEvent>>,
 }
 
 impl Pending {
@@ -215,6 +219,8 @@ impl Owner {
             options: reply.options,
             withdrawn: false,
             rechecking: false,
+            released_at: None,
+            after_button_up: None,
         });
         let mut scene = self.scene();
         let context = self.hud_context();
@@ -313,7 +319,12 @@ impl Owner {
         self.finish_review(approval, None, Ok(failure));
     }
 
-    pub(super) async fn activate_review(&mut self, id: u64, origin: ReviewOrigin) {
+    pub(super) async fn activate_review(
+        &mut self,
+        id: u64,
+        origin: ReviewOrigin,
+        released_at: Option<Instant>,
+    ) {
         if origin == ReviewOrigin::PhysicalShortcut
             && !self.desktop.capabilities().keyboard_confirmation
         {
@@ -365,7 +376,26 @@ impl Owner {
         scene.pill = PillState::Running;
         let context = self.hud_context();
         self.motion.clear();
-        self.pending.as_mut().unwrap().rechecking = true;
+        let pending = self.pending.as_mut().unwrap();
+        pending.rechecking = true;
+        if self.config.execution_mode == ExecutionMode::StepConfirm
+            && origin == ReviewOrigin::PhysicalHud
+            && let Some(up) = released_at.filter(|at| *at <= Instant::now())
+        {
+            pending.released_at = Some(up);
+            if pending
+                .after_button_up
+                .take()
+                .into_iter()
+                .flatten()
+                .any(|event| event.at > up && self.motion.exceeds(event, self.config.deadband_px))
+            {
+                self.begin_takeover(InputSource::Physical, "motion", true);
+                let _ = self.pause_for(PauseCause::PhysicalTakeover).await;
+                self.finish_review(approval, None, Err(ControlError::Blocked(Paused)));
+                return;
+            }
+        }
         self.job = Some(Box::pin(async move {
             let result = async {
                 let Some(before) = work

@@ -955,6 +955,7 @@ fn explicit_review_reticle_is_static_even_without_compositing() {
 
 fn confirmation(review_id: u64, presentation_id: u64) -> OverlayEvent {
     OverlayEvent::ConfirmClicked(ReviewActivation {
+        released_at: None,
         review_id,
         presentation_id,
         verified_origin: true,
@@ -968,6 +969,40 @@ fn review_state() -> PillState {
         details: ReviewDetails::from_summary("Send"),
         deadline: Instant::now() + Duration::from_secs(30),
     })
+}
+
+#[tokio::test(start_paused = true)]
+async fn confirm_checks_press_time_and_reports_release_time() {
+    let mut hud = live_on(1920, 96);
+    let mut events = hud.events.stream();
+    show(&mut hud, review_state());
+    let (x, y) = center(hud.layout.as_ref().unwrap().confirm.unwrap());
+    tokio::time::advance(LAYOUT_SETTLE).await;
+    let settled = Instant::now();
+    tokio::time::advance(Duration::from_millis(20)).await;
+    let released_at = Instant::now();
+    for pressed_at in [settled - Duration::from_millis(1), settled] {
+        hud.windows.inputs.push(UiInput::ConfirmRelease {
+            x,
+            y,
+            pressed_at,
+            released_at,
+        });
+        hud.poll().unwrap();
+        if pressed_at < settled {
+            assert!(events.next().now_or_never().is_none());
+        } else {
+            assert_eq!(
+                events.next().now_or_never().unwrap().unwrap().unwrap(),
+                OverlayEvent::ConfirmClicked(ReviewActivation {
+                    review_id: 32,
+                    presentation_id: 132,
+                    verified_origin: true,
+                    released_at: Some(released_at),
+                })
+            );
+        }
+    }
 }
 
 #[test]

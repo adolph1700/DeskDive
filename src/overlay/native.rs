@@ -58,6 +58,12 @@ pub(super) struct ImeEdit {
 #[allow(dead_code)] // Each backend produces a subset of the portable input events.
 pub(super) enum UiInput {
     Click(i32, i32, InputSource, Instant),
+    ConfirmRelease {
+        x: i32,
+        y: i32,
+        pressed_at: Instant,
+        released_at: Instant,
+    },
     RootClick {
         source: InputSource,
         local: (i32, i32),
@@ -144,6 +150,15 @@ enum Command {
     ForceRestore,
     Hide,
     Restore,
+}
+
+enum ClickTime {
+    Local(Instant),
+    Server(u32, bool),
+    Confirm {
+        pressed_at: Instant,
+        released_at: Instant,
+    },
 }
 
 type Reply = Box<dyn FnOnce(ResultOf<()>) + Send>;
@@ -1141,6 +1156,9 @@ impl<S: Surfaces> Hud<S> {
                 self.confirm_armed_at = Some(until);
                 self.confirm_presented_time = self.pill_presented_time;
             }
+            #[cfg(windows)]
+            self.windows
+                .review_button(next.review.and(next.confirm).map(|(local, _)| local));
             self.displayed = Some(next);
         }
         self.set_focus(self.desired_editing)?;
@@ -1789,14 +1807,18 @@ impl<S: Surfaces> Hud<S> {
         state: &PillState,
         local: (i32, i32),
         root: Option<(i32, i32)>,
-        server: Option<(u32, bool)>,
-        (source, captured_at, press): (InputSource, Instant, Option<(i32, i32)>),
+        timing: ClickTime,
+        (source, press): (InputSource, Option<(i32, i32)>),
         active: bool,
     ) -> ResultOf<()> {
         let Some(layout) = &self.layout else {
             return Ok(());
         };
         let now = Instant::now();
+        let (captured_at, server) = match timing {
+            ClickTime::Local(at) | ClickTime::Confirm { pressed_at: at, .. } => (at, None),
+            ClickTime::Server(time, predates) => (now, Some((time, predates))),
+        };
         let time = server.map(|(time, _)| time);
         let queued_before_marker = server.is_some_and(|(_, before)| before);
         let delta_ms = time
@@ -1866,7 +1888,12 @@ impl<S: Surfaces> Hud<S> {
         {
             return Ok(());
         }
-        if let Some(event) = event {
+        if let Some(mut event) = event {
+            if let OverlayEvent::ConfirmClicked(activation) = &mut event
+                && let ClickTime::Confirm { released_at, .. } = timing
+            {
+                activation.released_at = Some(released_at);
+            }
             self.emit(event)?;
         } else if source == InputSource::Physical
             && Chrome::allows_panel(state, &self.context.presentation)
@@ -1939,13 +1966,31 @@ impl<S: Surfaces> Hud<S> {
                     self.chrome.cancel_drag();
                     redraw = true;
                 }
+                UiInput::ConfirmRelease {
+                    x,
+                    y,
+                    pressed_at,
+                    released_at,
+                } => {
+                    self.click(
+                        &state,
+                        (x, y),
+                        None,
+                        ClickTime::Confirm {
+                            pressed_at,
+                            released_at,
+                        },
+                        (InputSource::Physical, None),
+                        active,
+                    )?;
+                }
                 UiInput::Click(x, y, source, captured_at) => {
                     self.click(
                         &state,
                         (x, y),
                         None,
-                        None,
-                        (source, captured_at, press),
+                        ClickTime::Local(captured_at),
+                        (source, press),
                         active,
                     )?;
                 }
@@ -1960,8 +2005,8 @@ impl<S: Surfaces> Hud<S> {
                         &state,
                         local,
                         Some(root),
-                        Some((time, predates)),
-                        (source, now, press),
+                        ClickTime::Server(time, predates),
+                        (source, press),
                         active,
                     )?;
                 }
@@ -1974,8 +2019,8 @@ impl<S: Surfaces> Hud<S> {
                         &state,
                         local,
                         Some((x, y)),
-                        None,
-                        (InputSource::Physical, now, Some((x, y))),
+                        ClickTime::Local(now),
+                        (InputSource::Physical, Some((x, y))),
                         active,
                     )?;
                 }

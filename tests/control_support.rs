@@ -151,11 +151,16 @@ impl Harness {
     }
 
     pub fn confirm(&self, review_id: u64) {
+        self.confirm_at(review_id, None);
+    }
+
+    pub fn confirm_at(&self, review_id: u64, released_at: Option<Instant>) {
         self.hud
             .push(OverlayEvent::ConfirmClicked(ReviewActivation {
                 review_id,
                 presentation_id: self.last_review().presentation_id,
                 verified_origin: true,
+                released_at,
             }));
     }
 

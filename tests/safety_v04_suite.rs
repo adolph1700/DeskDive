@@ -1322,6 +1322,7 @@ async fn unverified_and_stale_clicks_preserve_the_prompt_and_allow_an_immediate_
             [(prompt.presentation_id, false), (previous, true)]
         {
             io.hud.push(OverlayEvent::ConfirmClicked(ReviewActivation {
+                released_at: None,
                 review_id: id,
                 presentation_id,
                 verified_origin,

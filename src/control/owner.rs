@@ -926,8 +926,12 @@ impl Owner {
                         pending.prompt.presentation_id == click.presentation_id
                     })
                 {
-                    self.activate_review(click.review_id, ReviewOrigin::PhysicalHud)
-                        .await;
+                    self.activate_review(
+                        click.review_id,
+                        ReviewOrigin::PhysicalHud,
+                        click.released_at,
+                    )
+                    .await;
                 }
             }
             OverlayEvent::CancelClicked(id) => {

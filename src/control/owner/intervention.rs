@@ -20,7 +20,7 @@ impl MotionWindow {
         *self = Self::default();
     }
 
-    fn exceeds(&mut self, event: InputEvent, deadband_px: f64) -> bool {
+    pub(super) fn exceeds(&mut self, event: InputEvent, deadband_px: f64) -> bool {
         let ring = match event.source {
             InputSource::Physical => &mut self.physical,
             InputSource::ExternalInjected => &mut self.external,
@@ -86,7 +86,7 @@ pub(super) struct Takeover {
 impl Owner {
     // Never sample a backend input mutex on the release path. A down still
     // in flight has no trustworthy count until its driver settles.
-    fn begin_takeover(
+    pub(super) fn begin_takeover(
         &mut self,
         source: InputSource,
         input_class: &'static str,
@@ -409,6 +409,34 @@ impl Owner {
             InputKind::Scroll { .. } => "scroll",
             InputKind::Key { .. } => "keyboard",
         };
+        if physical
+            && self.config.execution_mode == ExecutionMode::StepConfirm
+            && let Some(pending) = &mut self.pending
+        {
+            if !pending.rechecking() {
+                match event.kind {
+                    InputKind::Button {
+                        button: crate::desktop::MouseButton::Left,
+                        pressed: false,
+                        on_overlay: true,
+                    } => {
+                        pending.after_button_up.get_or_insert_with(Vec::new);
+                    }
+                    InputKind::Motion { .. } => {
+                        if let Some(samples) = &mut pending.after_button_up {
+                            samples.push(event);
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+            } else if matches!(event.kind, InputKind::Motion { .. })
+                && pending.released_at.is_some_and(|up| event.at <= up)
+            {
+                // Late click samples must not erase displacement since release.
+                return;
+            }
+        }
         let takeover = match event.kind {
             _ if event.is_interrupting_escape(self.config.interrupt_on_external_input) => {
                 if self
@@ -443,6 +471,7 @@ impl Owner {
                         self.activate_review(
                             self.status.review_id.unwrap(),
                             ReviewOrigin::PhysicalShortcut,
+                            None,
                         )
                         .await;
                         return;
