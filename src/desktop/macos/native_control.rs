@@ -541,7 +541,15 @@ fn find_label(
     if within.is_none() && candidates.is_empty() {
         return Some(LabelLookup::Missing);
     }
-    let (control, point) = choose_control(candidates, anchors, within.is_some())?;
+    // A scoped lookup on a not-yet-settled tree finds neither the anchor
+    // row nor its candidates. Report Missing so locate()'s settle-retry
+    // fires; a present-but-ambiguous anchor or result stays a hard None.
+    let scoped_missing = within.is_some() && (anchors.is_empty() || candidates.is_empty());
+    let (control, point) = match choose_control(candidates, anchors, within.is_some()) {
+        Some(found) => found,
+        None if scoped_missing => return Some(LabelLookup::Missing),
+        None => return None,
+    };
     hit_is_control(&system, &control, point).then_some(LabelLookup::Found(control, point))
 }
 
