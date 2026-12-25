@@ -479,7 +479,37 @@ fn unqualified_webview_preview_and_interactive_menu_or_dialog_block_the_anchor()
     assert!(filter::is_canvas(7, own, 7));
     let hit = function_body(MAC_SCREEN, "fn window_in_list(");
     assert!(hit.contains("if !filter::is_canvas("));
-    assert!(!hit.contains("kCGWindowAlpha") && !hit.contains("WKWebView"));
+    assert!(!hit.contains("WKWebView"));
+}
+
+#[test]
+fn dock_backdrop_and_deskdive_overlays_are_not_occluders() {
+    assert!(filter::is_dock_backdrop(
+        20,
+        20,
+        Some("Dock"),
+        Some("Dock"),
+        true
+    ));
+    assert!(!filter::is_dock_backdrop(
+        20,
+        20,
+        Some("Dock"),
+        Some("Dock"),
+        false
+    ));
+    assert!(!filter::is_dock_backdrop(
+        0,
+        20,
+        Some("Dock"),
+        Some("Dock"),
+        true
+    ));
+    assert!(filter::is_deskdive_overlay(Some("deskdive")));
+    assert!(filter::is_deskdive_overlay(Some("DeskDive")));
+    assert!(filter::is_deskdive_overlay(Some("DeskDiveBenchmark")));
+    assert!(!filter::is_deskdive_overlay(Some("Finder")));
+    assert!(!filter::is_deskdive_overlay(None));
 }
 
 #[test]
@@ -503,7 +533,7 @@ fn only_the_exact_native_cursor_can_be_ignored_at_the_anchor() {
     let hit = function_body(MAC_SCREEN, "fn window_in_list(");
     assert!(hit.contains("CGWindowLevelForKey(19)"));
     assert!(hit.contains("filter::is_cursor("));
-    assert!(!hit.contains("kCGWindowAlpha"));
+    assert!(hit.contains("filter::is_dock_backdrop("));
 }
 
 #[test]
@@ -590,7 +620,7 @@ fn one_quartz_list_supplies_unfiltered_coverage_then_independent_foreground_and_
     let windows = function_body(MAC_SCREEN, "fn window_in_list(");
     assert!(!windows.contains("copy_window_info("));
     assert!(windows.contains("frontmostApplication"));
-    assert!(windows.contains("anchor.is_none()"));
+    assert!(windows.contains("anchor.is_some_and("));
 }
 #[test]
 fn filters_survive_only_unchanged_or_shrinking_visibility() {
@@ -1742,6 +1772,10 @@ fn quartz_native_paths_use_retained_strokes_and_the_repeat_aware_f8_latch() {
 #[test]
 fn capture_path_has_no_ax_focus_reads() {
     let (screen, _) = MAC_SCREEN.split_once("#[cfg(test)]").unwrap();
+    // The one sanctioned AX focus read is ax_focused_pid(), called only
+    // from the non-capture foreground probe (asserted below); strip its
+    // body so the capture-path scan can stay blanket-free of AX reads.
+    let screen = screen.replace(function_body(screen, "fn ax_focused_pid("), "");
     for source in [
         function_body(DRIVER, "fn capture_frame("),
         function_body(DRIVER, "fn publish("),
@@ -1751,7 +1785,7 @@ fn capture_path_has_no_ax_focus_reads() {
         function_body(MAC_DRIVER, "fn active_window("),
         function_body(MAC_DRIVER, "fn probe_app_exclusion("),
         function_body(MAC_DRIVER, "fn pointer(&self)"),
-        screen,
+        &screen,
         include_str!("../src/desktop/macos/screenshot.m"),
     ] {
         let code = source
@@ -1777,6 +1811,17 @@ fn capture_path_has_no_ax_focus_reads() {
     assert!(
         function_body(MAC_SCREEN, "fn active_window(")
             .contains("front_window(screens, apps, None, true)")
+    );
+    let windows = function_body(MAC_SCREEN, "fn window_in_list(");
+    let guard = windows
+        .find("!capture && anchor.is_none()")
+        .expect("non-capture foreground-probe guard");
+    let call = windows
+        .find("ax_focused_pid()")
+        .expect("AX confirmation call");
+    assert!(
+        guard < call,
+        "AX confirmation must stay behind the non-capture foreground-probe guard"
     );
 }
 

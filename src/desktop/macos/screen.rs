@@ -738,7 +738,26 @@ pub(super) fn active_window(
     screens: &[Screen],
     apps: &[String],
 ) -> Option<(WindowInfo, WindowIdentity)> {
+    // No AXFocusedApplication priming here: AX calls stay off the capture
+    // worker (they can hang even with a messaging timeout). The
+    // confirmation fallback in window_in_list runs only on the
+    // spawn-blocking preflight/hit paths, inside element()'s 150 ms
+    // messaging timeout.
     front_window(screens, apps, None, true)
+}
+
+fn auxiliary_layer_zero(width: f64, height: f64, alpha: f64) -> bool {
+    width <= 0.0 || height <= 0.0 || alpha < 1.0
+}
+
+fn ax_focused_pid() -> Option<i32> {
+    let system = OwnedCF::system().ok()?;
+    let (status, value) = system.copy_attribute(c"AXFocusedApplication").ok()?;
+    let app = protected::ax_focused_application(status, value)
+        .ok()?
+        .element()
+        .ok()?;
+    app.pid().ok()
 }
 
 // Quartz returns front-to-back dictionaries. Focus and the first window
@@ -777,6 +796,7 @@ fn window_in_list(
     anchor: Option<CGPoint>,
     capture: bool,
 ) -> Option<(WindowInfo, WindowIdentity)> {
+    let mut fallback: Option<(i32, WindowInfo, WindowIdentity)> = None;
     for dict in list {
         unsafe {
             let value = |key| CFDictionaryGetValue(*dict, key);
@@ -801,13 +821,43 @@ fn window_in_list(
             let layer = msg!(layer, c"intValue", i32);
             if layer != 0 {
                 if let Some(p) = anchor
-                    && window_rect(*dict)?.contains(&p)
+                    && let Some(rect) = window_rect(*dict)
+                    && rect.contains(&p)
                 {
+                    // Fully transparent surfaces cannot occlude the press.
+                    let alpha = value(window::kCGWindowAlpha.cast());
+                    let alpha = if alpha.is_null() {
+                        1.0
+                    } else {
+                        msg!(alpha, c"doubleValue", f64)
+                    };
+                    if alpha <= 0.0 {
+                        continue;
+                    }
+                    let owner_name = string(window::kCGWindowOwnerName.cast());
+                    let window_name = string(window::kCGWindowName.cast());
+                    if filter::is_deskdive_overlay(owner_name) {
+                        continue;
+                    }
+                    if filter::is_dock_backdrop(
+                        layer,
+                        CGWindowLevelForKey(7), // kCGDockWindowLevelKey
+                        owner_name,
+                        window_name,
+                        screens.iter().any(|s| {
+                            (s.points.origin.x - rect.origin.x).abs() < 1.0
+                                && (s.points.origin.y - rect.origin.y).abs() < 1.0
+                                && (s.points.size.width - rect.size.width).abs() < 1.0
+                                && (s.points.size.height - rect.size.height).abs() < 1.0
+                        }),
+                    ) {
+                        continue;
+                    }
                     if filter::is_cursor(
                         layer,
                         CGWindowLevelForKey(19), // kCGCursorWindowLevelKey
-                        string(window::kCGWindowOwnerName.cast()),
-                        string(window::kCGWindowName.cast()),
+                        owner_name,
+                        window_name,
                     ) {
                         continue;
                     }
@@ -825,10 +875,6 @@ fn window_in_list(
                 }
                 continue;
             }
-            let rect = window_rect(*dict)?;
-            if anchor.is_some_and(|p| !rect.contains(&p)) {
-                continue;
-            }
             let pid = msg!(value(window::kCGWindowOwnerPID.cast()), c"intValue", i32);
             let id = msg!(
                 value(window::kCGWindowNumber.cast()),
@@ -838,34 +884,90 @@ fn window_in_list(
             if pid <= 0 || id == 0 {
                 return None;
             }
+            // A same-app auxiliary surface (for example a web view's
+            // fading drag-preview window) can precede the real window in
+            // Quartz order. It is empty or semitransparent and cannot be
+            // the hit target, so keep scanning instead of giving up.
+            let Some(rect) = window_rect(*dict) else {
+                continue;
+            };
+            let alpha = value(window::kCGWindowAlpha.cast());
+            let alpha = if alpha.is_null() {
+                1.0
+            } else {
+                msg!(alpha, c"doubleValue", f64)
+            };
+            if auxiliary_layer_zero(rect.size.width, rect.size.height, alpha) {
+                continue;
+            }
+            if anchor.is_some_and(|p| !rect.contains(&p)) {
+                continue;
+            }
             if !capture && anchor.is_none() {
                 let workspace = msg!(class(c"NSWorkspace"), c"sharedWorkspace", objc::Id);
                 let front = msg!(workspace, c"frontmostApplication", objc::Id);
-                if msg!(front, c"processIdentifier", i32) != pid {
-                    return None;
+                let ns_pid = msg!(front, c"processIdentifier", i32);
+                if ns_pid != pid {
+                    // NSWorkspace can report a stale frontmost app on a worker
+                    // without a running AppKit event loop. Confirm with AX
+                    // synchronously before refusing; never accept a mismatch.
+                    let ax_pid = ax_focused_pid();
+                    if ax_pid != Some(pid) {
+                        tracing::warn!(
+                            kind = "frontmost_mismatch",
+                            window_pid = pid,
+                            nsworkspace_pid = ns_pid,
+                            ?ax_pid,
+                            "front_window_unavailable"
+                        );
+                        return None;
+                    }
+                    tracing::warn!(
+                        kind = "nsworkspace_stale",
+                        window_pid = pid,
+                        nsworkspace_pid = ns_pid,
+                        "front_window_ax_confirmed"
+                    );
+                }
+                if anchor.is_some_and(|p| !rect.contains(&p)) {
+                    continue;
                 }
             }
             let identity = window_identity(pid, id);
             if semantic::app_excluded(apps, || identity.app.as_deref()) {
                 return None;
             }
+            let title = string(window::kCGWindowName.cast()).unwrap_or_default();
             let info = WindowInfo {
                 editable: None,
                 id: identity.id.clone(),
                 title: if capture {
-                    string(window::kCGWindowName.cast())
-                        .unwrap_or_default()
-                        .to_owned()
+                    title.to_owned()
                 } else {
                     String::new()
                 },
                 app: identity.app.clone(),
                 bounds: pixel_bounds(screens, rect),
             };
+            // An untitled layer-zero surface ahead of a titled window from
+            // the same process is auxiliary (for example a drag-preview
+            // window that has faded in). Prefer the real window below it;
+            // keep the untitled one only as a fallback.
+            if title.is_empty() {
+                if fallback.is_none() {
+                    fallback = Some((pid, info, identity));
+                }
+                continue;
+            }
+            if let Some((fallback_pid, _, _)) = &fallback
+                && pid != *fallback_pid
+            {
+                continue;
+            }
             return Some((info, identity));
         }
     }
-    None
+    fallback.map(|(_, info, identity)| (info, identity))
 }
 
 pub(super) fn preflight(driver: &MacDesktop, target: &TargetBinding) -> CheckResult {
@@ -942,6 +1044,15 @@ mod tests {
             (bounds.width, bounds.height),
             &ObservationStream::default(),
         )
+    }
+
+    #[test]
+    fn auxiliary_layer_zero_surfaces_are_skipped() {
+        // A web view's drag-preview window starts empty and semitransparent
+        // ahead of the real window in Quartz order.
+        assert!(auxiliary_layer_zero(0.0, 0.0, 0.765));
+        assert!(auxiliary_layer_zero(280.0, 168.0, 0.51));
+        assert!(!auxiliary_layer_zero(1440.0, 900.0, 1.0));
     }
 
     #[test]

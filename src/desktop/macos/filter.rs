@@ -7,6 +7,26 @@ pub fn is_cursor(layer: i32, cursor_level: i32, owner: Option<&str>, title: Opti
 
 // There is no qualified WKWebView preview exception. The only other
 // mouse-transparent overlay we can prove is our own registered Canvas.
+/// DeskDive overlays (pill/canvas of any DeskDive process) are
+/// mouse-transparent by design; a second DeskDive process's canvas
+/// must not read as an occluder of this process's press.
+pub fn is_deskdive_overlay(owner: Option<&str>) -> bool {
+    owner.is_some_and(|name| name.to_ascii_lowercase().contains("deskdive"))
+}
+
+/// The Dock keeps a full-screen transparent backdrop at its window
+/// level (owner/name "Dock") covering the whole display; it cannot
+/// occlude a press. The caller proves the exact screen fit.
+pub fn is_dock_backdrop(
+    layer: i32,
+    dock_level: i32,
+    owner: Option<&str>,
+    title: Option<&str>,
+    exact_screen_fit: bool,
+) -> bool {
+    layer == dock_level && owner == Some("Dock") && title == Some("Dock") && exact_screen_fit
+}
+
 pub fn is_canvas(id: u32, pid: i32, canvas: u32) -> bool {
     id != 0 && id == canvas && pid as u32 == std::process::id()
 }
