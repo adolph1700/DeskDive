@@ -152,7 +152,23 @@ fn pixel_change(check: &Check, explicit: Option<Rect>) -> Verdict {
         }
         _ => {
             // A target is a hint about where to look, not an assertion that
-            // the effect is visible there. Compare without advancing the live gate.
+            // the effect is visible there. Check the active window bounds first
+            // so apps whose output appears away from the clicked control (such
+            // as Calculator's display) still confirm without being invalidated
+            // by background changes outside the window.
+            if let (Some(before_win), Some(after_win)) =
+                (&check.before.active_window, &check.after.active_window)
+                && before_win.id == after_win.id
+                && !after_win.id.is_empty()
+                && let Some(window_bounds) = after_win.bounds
+                && gate.compare_roi(&check.before, &check.after, window_bounds)
+                    == RoiComparison::MeaningfulChange
+            {
+                return Verdict::Confirmed {
+                    reason: "Active window changed".into(),
+                };
+            }
+            // Compare without advancing the live gate.
             gate.observe(&check.before);
             gate.mark_sent(check.before.observation_id);
             let delta = gate.observe(&check.after);
@@ -279,5 +295,72 @@ mod tests {
             Verdict::Contradicted { .. }
         ));
         assert!(matches!(evaluate(&caret, None), Verdict::Uncertain { .. }));
+    }
+
+    #[test]
+    fn active_window_change_away_from_click_confirms_but_background_does_not() {
+        use crate::desktop::{Observation, WindowInfo};
+        use image::{Rgba, RgbaImage};
+        let win = WindowInfo {
+            id: "calc-1".into(),
+            title: "Calculator".into(),
+            app: Some("Calculator".into()),
+            editable: None,
+            bounds: Some(Rect {
+                x: 200,
+                y: 100,
+                width: 240,
+                height: 400,
+            }),
+        };
+        let roi = Rect {
+            x: 210,
+            y: 420,
+            width: 48,
+            height: 48,
+        };
+        let make_check = |px: u32, py: u32| {
+            let before = Observation {
+                observation_id: 1,
+                captured_at: tokio::time::Instant::now(),
+                bounds: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 800,
+                    height: 600,
+                },
+                frame: Arc::new(RgbaImage::new(800, 600)),
+                monitors: vec![],
+                active_window: Some(win.clone()),
+                pointer: None,
+            };
+            let mut after = before.clone();
+            after.observation_id = 2;
+            for row in py..py + 8 {
+                for col in px..px + 8 {
+                    Arc::make_mut(&mut after.frame).put_pixel(col, row, Rgba([255; 4]));
+                }
+            }
+            Check {
+                before,
+                after,
+                target_roi: Some(roi),
+                expected_effect: "Click button".into(),
+                stop_condition: None,
+                predicate: None,
+            }
+        };
+        // Change inside Calculator's display (outside the button ROI) confirms.
+        let display_change = make_check(320, 140);
+        assert!(matches!(
+            evaluate(&display_change, None),
+            Verdict::Confirmed { .. }
+        ));
+        // Change only in a background window (outside Calculator bounds) stays uncertain.
+        let bg_change = make_check(40, 40);
+        assert!(matches!(
+            evaluate(&bg_change, None),
+            Verdict::Uncertain { .. }
+        ));
     }
 }

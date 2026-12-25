@@ -64,6 +64,20 @@ pub(super) struct SafetyAdmission {
     pub visual_context: bool,
 }
 
+fn local_testing_decision(decision: AdmissionDecision) -> AdmissionDecision {
+    #[cfg(feature = "local-testing-no-confirmation")]
+    if matches!(&decision, AdmissionDecision::Review { .. }) {
+        static WARNING: std::sync::Once = std::sync::Once::new();
+        WARNING.call_once(|| {
+            tracing::warn!(
+                "local-testing-no-confirmation is active: confirmation-required actions are being auto-approved"
+            );
+        });
+        return AdmissionDecision::Allow;
+    }
+    decision
+}
+
 // A risk check needs fresh evidence without replacing a caller's observation.
 async fn risk_capture(work: &mut Work) -> Result<super::Observation, ControlError> {
     let request = work.capture_request.clone();
@@ -86,12 +100,15 @@ impl SafetyAdmission {
         if !matches!(
             base,
             AdmissionDecision::Allow | AdmissionDecision::Review { .. }
-        ) || (review && !work.overlay.supports_confirmation() && work.entry.is_none())
+        ) || (review
+            && !work.overlay.supports_confirmation()
+            && work.entry.is_none()
+            && !cfg!(feature = "local-testing-no-confirmation"))
         {
-            return Ok(base);
+            return Ok(local_testing_decision(base));
         }
         let Some(attempt) = work.attempt.clone() else {
-            return Ok(base);
+            return Ok(local_testing_decision(base));
         };
         // Unrestricted native trajectories resolve at their actual motor edge.
         // A configured policy must see the resolved proposal before review.
@@ -104,7 +121,7 @@ impl SafetyAdmission {
                 || matches!(update, Update::Ready(_))
                 || matches!(update,Update::SemanticAction{intent,..} if intent.eq_ignore_ascii_case("focus_window")))
         {
-            return Ok(base);
+            return Ok(local_testing_decision(base));
         }
         let frame = work.before().await?;
         let pin = work.resolve(update, &frame, frame.bounds).await?;
@@ -128,13 +145,11 @@ impl SafetyAdmission {
             }
         };
         let _ = attempt.resolved.set(pin);
-        match decision.restrict(
-            base,
-            work.overlay
-                .supports_confirmation()
-                .then_some(self.review_id),
-        ) {
-            Ok(admission) => Ok(admission),
+        let review_id = (cfg!(feature = "local-testing-no-confirmation")
+            || work.overlay.supports_confirmation())
+        .then_some(self.review_id);
+        match decision.restrict(base, review_id) {
+            Ok(admission) => Ok(local_testing_decision(admission)),
             Err(code) => {
                 attempt.refuse(code);
                 Ok(AdmissionDecision::Block(code.label().into()))
@@ -267,5 +282,26 @@ impl super::ResolvedAction {
             bounds: frame.bounds,
             step: super::ResolvedStep::Wait(delay),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_testing_only_changes_review_decisions() {
+        let review = local_testing_decision(AdmissionDecision::Review { review_id: 7 });
+        #[cfg(feature = "local-testing-no-confirmation")]
+        assert_eq!(review, AdmissionDecision::Allow);
+        #[cfg(not(feature = "local-testing-no-confirmation"))]
+        assert_eq!(review, AdmissionDecision::Review { review_id: 7 });
+
+        let blocked = AdmissionDecision::Block("policy denied".into());
+        assert_eq!(local_testing_decision(blocked.clone()), blocked);
+        assert_eq!(
+            local_testing_decision(AdmissionDecision::RepeatBlocked),
+            AdmissionDecision::RepeatBlocked
+        );
     }
 }

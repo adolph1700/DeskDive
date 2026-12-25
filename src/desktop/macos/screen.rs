@@ -415,6 +415,15 @@ fn is_cursor_window(layer: i32, cursor_level: i32, owner: Option<&str>, name: Op
     layer == cursor_level && owner == Some("Window Server") && name == Some("Cursor")
 }
 
+fn is_dock_backdrop_window(
+    layer: i32,
+    dock_level: i32,
+    owner: Option<&str>,
+    name: Option<&str>,
+) -> bool {
+    layer == dock_level && owner == Some("Dock") && name == Some("Dock")
+}
+
 pub(super) fn pixel_bounds(screens: &[Screen], rect: CGRect) -> Option<Rect> {
     let screen = screens.iter().find(|s| s.points.is_intersects(&rect))?;
     let (x, y) = screen.to_pixels(rect.origin);
@@ -523,8 +532,10 @@ pub(super) fn front_window(
     unsafe extern "C" {
         fn CGWindowLevelForKey(key: i32) -> i32;
     }
+    const DOCK_WINDOW_LEVEL_KEY: i32 = 7;
     const POP_UP_MENU_WINDOW_LEVEL_KEY: i32 = 11;
     const CURSOR_WINDOW_LEVEL_KEY: i32 = 19;
+    let dock_level = unsafe { CGWindowLevelForKey(DOCK_WINDOW_LEVEL_KEY) };
     let cursor_level = unsafe { CGWindowLevelForKey(CURSOR_WINDOW_LEVEL_KEY) };
     let menu = if !capture && anchor.is_some() {
         super::native_control::menu_click()
@@ -551,7 +562,8 @@ pub(super) fn front_window(
             let layer = msg!(layer, c"intValue", i32);
             if layer != 0 {
                 if let Some(p) = anchor
-                    && window_rect(*dict).is_some_and(|rect| rect.contains(&p))
+                    && let Some(rect) = window_rect(*dict)
+                    && rect.contains(&p)
                 {
                     // A fully transparent surface (for example the
                     // Accessibility hover-text window) is not visible and
@@ -589,12 +601,33 @@ pub(super) fn front_window(
                         (!text.is_null())
                             .then(|| CStr::from_ptr(text).to_string_lossy().into_owned())
                     };
+                    let owner_name = string(window::kCGWindowOwnerName.cast());
+                    let window_name = string(window::kCGWindowName.cast());
                     if is_cursor_window(
                         layer,
                         cursor_level,
-                        string(window::kCGWindowOwnerName.cast()).as_deref(),
-                        string(window::kCGWindowName.cast()).as_deref(),
+                        owner_name.as_deref(),
+                        window_name.as_deref(),
                     ) {
+                        continue;
+                    }
+                    // macOS keeps a full-screen transparent Dock surface at
+                    // kCGDockWindowLevel (owner "Dock", name "Dock"). It covers
+                    // the entire display even outside the visible Dock strip.
+                    let covers_display = screens.iter().any(|s| {
+                        (s.points.origin.x - rect.origin.x).abs() < 1.0
+                            && (s.points.origin.y - rect.origin.y).abs() < 1.0
+                            && (s.points.size.width - rect.size.width).abs() < 1.0
+                            && (s.points.size.height - rect.size.height).abs() < 1.0
+                    });
+                    if covers_display
+                        && is_dock_backdrop_window(
+                            layer,
+                            dock_level,
+                            owner_name.as_deref(),
+                            window_name.as_deref(),
+                        )
+                    {
                         continue;
                     }
                     // The exact AX menu option is checked immediately before
@@ -855,6 +888,24 @@ mod tests {
             Some("Window Server"),
             Some("Cursor")
         ));
+    }
+
+    #[test]
+    fn dock_backdrop_window_is_not_an_occluder() {
+        assert!(is_dock_backdrop_window(20, 20, Some("Dock"), Some("Dock")));
+        assert!(!is_dock_backdrop_window(
+            20,
+            20,
+            Some("Other App"),
+            Some("Dock")
+        ));
+        assert!(!is_dock_backdrop_window(
+            20,
+            20,
+            Some("Dock"),
+            Some("Launchpad")
+        ));
+        assert!(!is_dock_backdrop_window(25, 20, Some("Dock"), Some("Dock")));
     }
 
     #[test]

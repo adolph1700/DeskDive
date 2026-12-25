@@ -204,9 +204,12 @@ impl SubmitOptions {
                 }
             )
         );
-        if self.post_action != PostAction::Automatic && !point_input {
+        if self.post_action != PostAction::Automatic
+            && !point_input
+            && !matches!(update, Update::Block(_))
+        {
             return Err(HostError::Invalid(
-                "post_action requires an MCP point move, click or scroll".into(),
+                "post_action requires an MCP point move, click, scroll or batch".into(),
             ));
         }
         let desktop_input = point_input

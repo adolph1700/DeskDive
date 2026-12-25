@@ -19,6 +19,8 @@ wayland = [
     "dep:wayland-scanner",
     "dep:zbus",
 ]
+# Local-only testing. Refuses to compile outside debug profiles.
+local-testing-no-confirmation = []
 
 [dependencies]
 base64 = "0.23"

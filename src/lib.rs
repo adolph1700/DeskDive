@@ -1,3 +1,6 @@
+#[cfg(all(feature = "local-testing-no-confirmation", not(debug_assertions)))]
+compile_error!("local-testing-no-confirmation is forbidden in non-debug builds");
+
 pub mod audio;
 pub mod bench;
 pub mod cli;

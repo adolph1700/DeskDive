@@ -614,7 +614,7 @@ fn tools() -> Value {
     ]);
     let items = catalog.as_array_mut().expect("tool catalog array");
     let mut batch_properties = json!({
-        "envelope":envelope,"steps":block,"return_observation":returns,"max_size":capture_size,"monitor_id":monitor
+        "envelope":envelope,"steps":block,"post_action":{"type":"string","enum":["automatic","client_managed"],"default":"automatic","description":"client_managed skips per-step optional verification across the batch. Local review and progress checks still apply."},"return_observation":returns,"max_size":capture_size,"monitor_id":monitor
     });
     if cfg!(target_os = "macos") {
         items[0]["inputSchema"]["properties"]["output"] = output.clone();
