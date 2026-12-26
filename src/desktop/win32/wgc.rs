@@ -7,6 +7,7 @@ use std::{
     ffi::{CStr, c_void},
     io,
     ptr::{null, null_mut},
+    rc::Rc,
     thread,
     time::{Duration, Instant},
 };
@@ -43,6 +44,11 @@ pub(crate) enum Error {
 }
 
 impl Error {
+    fn device_lost(&self) -> bool {
+        // DXGI_ERROR_DEVICE_REMOVED, DEVICE_HUNG, DEVICE_RESET, DRIVER_INTERNAL_ERROR.
+        matches!(self, Self::Api(_, hr) if matches!(*hr as u32, 0x887a_0005..=0x887a_0007 | 0x887a_0020))
+    }
+
     fn unsupported(&self) -> bool {
         matches!(self, Self::Missing(_))
             || matches!(self, Self::Api(_, hr) if capture::unsupported(*hr))
@@ -328,9 +334,13 @@ pub(crate) struct Wgc {
     session: Com<CaptureSession>,
     pool: Com<Pool>,
     staging: Option<Staging>,
-    device: Com<Device>,
-    context: Com<Context>,
     size: Size,
+    gpu: Rc<Gpu>,
+}
+
+struct Gpu {
+    context: Com<Context>,
+    device: Com<Device>,
     _d3d: Library,
     _rt: WinRt,
 }
@@ -342,27 +352,35 @@ impl Drop for Wgc {
     }
 }
 
-impl Wgc {
-    pub(crate) fn new(area: Rect) -> Result<Self> {
-        let rt = WinRt::new()?;
-        let factory = rt.factory::<ItemFactory>(
-            "Windows.Graphics.Capture.GraphicsCaptureItem",
-            GUID::from_u128(0x3628e81b_3cac_4c60_b7f4_23ce0e0c3356),
-        )?;
-        let monitor = unsafe {
-            MonitorFromPoint(
-                POINT {
-                    x: area.x,
-                    y: area.y,
-                },
-                MONITOR_DEFAULTTONULL,
-            )
-        };
-        let item_id = GUID::from_u128(0x79c3f95b_31f7_4ec2_a464_632ef5d30760);
-        let item = Com::<IInspectable_Vtbl>::new("CreateForMonitor", |out| unsafe {
-            (factory.v().for_monitor)(factory.0, monitor, &item_id, out)
-        })?;
+// WinRT and driver callbacks can outlive Close and the final COM release.
+// Keep one loader reference per implementation for the process, never the
+// factory, device, frame pool or apartment. Resolve by address while the
+// caller owns the interface/library, without assuming a WinRT DLL name.
+fn retain_capture_module(once: &std::sync::OnceLock<()>, address: *const u16) -> Result<()> {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW,
+    };
 
+    if once.get().is_none() {
+        let mut module = null_mut();
+        // SAFETY: FROM_ADDRESS treats the pointer as an address, not a string.
+        if unsafe {
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, address, &mut module)
+        } == 0
+        {
+            return Err(Error::Invalid("Cannot retain Windows capture module"));
+        }
+        let reference = Library(module);
+        if once.set(()).is_ok() {
+            std::mem::forget(reference);
+        }
+        // Concurrent callers release their redundant reference via Drop.
+    }
+    Ok(())
+}
+
+impl Gpu {
+    fn new(rt: WinRt) -> Result<Rc<Self>> {
         type CreateDevice = unsafe extern "system" fn(
             Raw,
             i32,
@@ -377,7 +395,8 @@ impl Wgc {
         ) -> i32;
         let d3d = Library::load(w!("d3d11.dll"))?;
         let create: CreateDevice = unsafe { d3d.symbol(c"D3D11CreateDevice")? };
-        let wrap: Get = unsafe { d3d.symbol(c"CreateDirect3D11DeviceFromDXGIDevice")? };
+        static D3D11: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        retain_capture_module(&D3D11, create as *const u16)?;
         let mut immediate = null_mut();
         let device = Com::<Device>::new("D3D11CreateDevice", |out| unsafe {
             // D3D_DRIVER_TYPE_HARDWARE, BGRA_SUPPORT, D3D11_SDK_VERSION
@@ -398,6 +417,56 @@ impl Wgc {
             return Err(Error::Invalid("Missing D3D11 immediate context"));
         }
         let context = unsafe { Com::<Context>::from_raw(immediate) };
+        Ok(Rc::new(Self {
+            context,
+            device,
+            _d3d: d3d,
+            _rt: rt,
+        }))
+    }
+
+    fn flush(&self) {
+        // Submit deferred releases only after the session and pool are gone.
+        unsafe { (self.context.v().flush)(self.context.0) };
+    }
+}
+
+fn monitor_item(rt: &WinRt, area: Rect) -> Result<Com<IInspectable_Vtbl>> {
+    let factory = rt.factory::<ItemFactory>(
+        "Windows.Graphics.Capture.GraphicsCaptureItem",
+        GUID::from_u128(0x3628e81b_3cac_4c60_b7f4_23ce0e0c3356),
+    )?;
+    static CAPTURE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    retain_capture_module(&CAPTURE, factory.v().for_monitor as *const u16)?;
+    let monitor = unsafe {
+        MonitorFromPoint(
+            POINT {
+                x: area.x,
+                y: area.y,
+            },
+            MONITOR_DEFAULTTONULL,
+        )
+    };
+    let item_id = GUID::from_u128(0x79c3f95b_31f7_4ec2_a464_632ef5d30760);
+    let item = Com::<IInspectable_Vtbl>::new("CreateForMonitor", |out| unsafe {
+        (factory.v().for_monitor)(factory.0, monitor, &item_id, out)
+    })?;
+
+    Ok(item)
+}
+
+impl Wgc {
+    pub(crate) fn new(area: Rect) -> Result<Self> {
+        // Keep the apartment alive through item release, including open failures.
+        let gpu = Gpu::new(WinRt::new()?)?;
+        let item = monitor_item(&gpu._rt, area)?;
+        Self::open(Rc::clone(&gpu), &item, area)
+    }
+
+    fn open(gpu: Rc<Gpu>, item: &Com<IInspectable_Vtbl>, area: Rect) -> Result<Self> {
+        let device = &gpu.device;
+        let rt = &gpu._rt;
+        let wrap: Get = unsafe { gpu._d3d.symbol(c"CreateDirect3D11DeviceFromDXGIDevice")? };
         let dxgi = device
             .query::<IUnknown_Vtbl>(GUID::from_u128(0x54ec77fa_1377_44e6_8c32_88fd5f44c84c))?;
         let inspectable =
@@ -419,19 +488,14 @@ impl Wgc {
         })?;
         let session = Com::<CaptureSession>::new("CreateCaptureSession", |out| unsafe {
             (pool.v().session)(pool.0, item.0, out)
-        })?;
-        // Release creation interfaces before transferring the DLLs and
-        // apartment guard to the capture, including on StartCapture failure.
-        drop((pools, direct, inspectable, dxgi, item, factory));
+        })
+        .inspect_err(|_| close(&pool))?;
         Ok(Self {
             session,
             pool,
             staging: None,
-            device,
-            context,
             size,
-            _d3d: d3d,
-            _rt: rt,
+            gpu,
         })
     }
 
@@ -515,7 +579,7 @@ impl Wgc {
             misc: 0,
         };
         Com::new("CreateTexture2D", |out| unsafe {
-            (self.device.v().texture_2d)(self.device.0, &desc, null_mut(), out)
+            (self.gpu.device.v().texture_2d)(self.gpu.device.0, &desc, null_mut(), out)
         })
     }
 
@@ -542,7 +606,7 @@ impl Wgc {
             });
         }
         let staging = &self.staging.as_ref().unwrap().texture;
-        let context = &self.context;
+        let context = &self.gpu.context;
         let region = [0, 0, 0, size.0, size.1, 1];
         unsafe {
             (context.v().copy_region)(context.0, staging.0, 0, 0, 0, 0, texture.0, 0, &region);
@@ -678,8 +742,74 @@ fn use_gdi(area: Rect) -> Result<bool> {
     Ok(false)
 }
 
+// Confined to the observation thread. Recording and HUD calibration keep
+// their independent devices. Never cache a session, pool, frame or pixel.
+#[derive(Default)]
+pub(super) struct Observations {
+    items: Vec<(Rect, Com<IInspectable_Vtbl>)>,
+    gpu: Option<Rc<Gpu>>,
+    revision: Option<u64>,
+}
+
+impl Observations {
+    pub(super) fn topology(&mut self, revision: u64) {
+        if self.revision != Some(revision) {
+            self.items.clear();
+            self.revision = Some(revision);
+        }
+    }
+
+    fn open(&mut self, area: Rect) -> Result<Wgc> {
+        if self.gpu.is_none() {
+            self.gpu = Some(Gpu::new(WinRt::new()?)?);
+        }
+        let gpu = self.gpu.as_ref().unwrap();
+        let item = if let Some((_, item)) = self.items.iter().find(|(bounds, _)| *bounds == area) {
+            item
+        } else {
+            let item = monitor_item(&gpu._rt, area)?;
+            self.items.push((area, item));
+            &self.items.last().unwrap().1
+        };
+        without_cursor(Wgc::open(Rc::clone(gpu), item, area)?)
+    }
+
+    pub(super) fn prepare(&mut self, area: Rect) -> Result<Option<Wgc>> {
+        if use_gdi(area)? {
+            return Ok(None);
+        }
+        match self.open(area) {
+            Ok(source) => Ok(Some(source)),
+            Err(e) => {
+                self.failed(&e);
+                if e.unsupported() { Ok(None) } else { Err(e) }
+            }
+        }
+    }
+
+    pub(super) fn failed(&mut self, error: &Error) {
+        if matches!(error, Error::Retired | Error::Protected) {
+            return;
+        }
+        self.items.clear();
+        // Do not retry the current observation or relax capture policy.
+        if error.device_lost() {
+            self.gpu = None;
+        }
+    }
+
+    pub(super) fn flush(&self) {
+        if let Some(gpu) = &self.gpu {
+            gpu.flush();
+        }
+    }
+}
+
 fn open_observation(area: Rect) -> Result<Wgc> {
-    let capture = Wgc::new(area)?;
+    without_cursor(Wgc::new(area)?)
+}
+
+fn without_cursor(capture: Wgc) -> Result<Wgc> {
     // PointerState is carried separately, like the GDI reference.
     let cursor = capture
         .session
@@ -821,9 +951,11 @@ struct VideoContext {
 impl Wgc {
     fn scale(&self, source: &Com<Texture>, output: (u32, u32)) -> Result<Com<Texture>> {
         let device = self
+            .gpu
             .device
             .query::<VideoDevice>(GUID::from_u128(0x10ec4d5b_975a_4689_b9e4_d0aac30fe333))?;
         let context = self
+            .gpu
             .context
             .query::<VideoContext>(GUID::from_u128(0x61f21c45_3c0e_4a74_9cea_67100d9ad5e4))?;
         let native = (self.size.width as u32, self.size.height as u32);
@@ -848,7 +980,7 @@ impl Wgc {
         let copy;
         let input = if info.bind & 0x20 == 0 {
             copy = self.texture(native, false)?;
-            unsafe { (self.context.v().copy_resource)(self.context.0, copy.0, source.0) };
+            unsafe { (self.gpu.context.v().copy_resource)(self.gpu.context.0, copy.0, source.0) };
             &copy
         } else {
             source
@@ -907,3 +1039,125 @@ const _: () = {
     assert!(size_of::<VideoDesc>() == 40);
     assert!(size_of::<TimeSpan>() == 8);
 };
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires an interactive Windows desktop with DWM and WGC"]
+fn capture_modules_survive_repeated_session_teardown() {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleHandleExW,
+    };
+
+    let area = super::enumerate_topology().unwrap().0[0].bounds;
+    for _ in 0..8 {
+        let capture = Wgc::new(area).unwrap();
+        let factory = capture
+            .gpu
+            ._rt
+            .factory::<ItemFactory>(
+                "Windows.Graphics.Capture.GraphicsCaptureItem",
+                GUID::from_u128(0x3628e81b_3cac_4c60_b7f4_23ce0e0c3356),
+            )
+            .unwrap();
+        let address = factory.v().for_monitor as *const u16;
+        let d3d = capture.gpu._d3d.0;
+        drop(factory);
+        drop(capture);
+        let flags =
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        for ptr in [address, d3d.cast_const().cast()] {
+            let mut module = null_mut();
+            // Probe the mapping without taking another loader reference.
+            assert_ne!(unsafe { GetModuleHandleExW(flags, ptr, &mut module) }, 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod observation_tests {
+    use super::*;
+
+    #[test]
+    fn loss_codes_are_distinct_from_access_denied_and_cancelled() {
+        for hr in [0x887a_0005u32, 0x887a_0006, 0x887a_0007, 0x887a_0020] {
+            assert!(Error::Api("device", hr as i32).device_lost());
+        }
+        assert!(!Error::Api("access", 0x8007_0005u32 as i32).device_lost());
+        assert!(!Error::Retired.device_lost());
+        assert!(!Error::Protected.device_lost());
+    }
+
+    fn cycle(cache: &mut Observations, area: Rect) {
+        let capture = cache.prepare(area).unwrap().expect("hardware WGC required");
+        drop(capture);
+        cache.flush();
+    }
+
+    #[test]
+    #[ignore = "run alone on an interactive Windows desktop with hardware WGC"]
+    fn one_shot_pool_teardown_keeps_process_handles_bounded() {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+
+        fn handles() -> u32 {
+            let mut count = 0;
+            // SAFETY: the current-process pseudo-handle is valid for this call.
+            assert_ne!(
+                unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) },
+                0
+            );
+            count
+        }
+
+        let (monitors, revision) = super::super::enumerate_topology().unwrap();
+        let area = monitors[0].bounds;
+        let mut cache = Observations::default();
+        cache.topology(revision);
+        for _ in 0..8 {
+            cycle(&mut cache, area);
+        }
+        thread::sleep(Duration::from_millis(300));
+        let warm = handles();
+        for _ in 0..64 {
+            cycle(&mut cache, area);
+        }
+        thread::sleep(Duration::from_millis(300));
+        let end = handles();
+        // Allow background driver activity but catch even one handle per pool.
+        assert!(
+            end <= warm + 16,
+            "process handles grew from {warm} to {end}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires hardware WGC on an interactive Windows desktop"]
+    fn reuses_device_and_item_but_not_session_or_pool() {
+        let (monitors, revision) = super::super::enumerate_topology().unwrap();
+        let area = monitors[0].bounds;
+        let mut cache = Observations::default();
+        cache.topology(revision);
+        cycle(&mut cache, area);
+        let gpu = Rc::downgrade(cache.gpu.as_ref().unwrap());
+        let item = cache.items[0].1.0;
+        for _ in 0..32 {
+            cache.topology(revision);
+            cycle(&mut cache, area);
+            assert_eq!(cache.items.len(), 1);
+            assert_eq!(cache.items[0].1.0, item);
+            assert_eq!(gpu.strong_count(), 1);
+        }
+        cache.failed(&Error::Retired);
+        cache.failed(&Error::Protected);
+        assert_eq!(cache.items.len(), 1);
+        cache.topology(revision.wrapping_add(1));
+        assert!(cache.items.is_empty());
+        cycle(&mut cache, area);
+        assert_eq!(gpu.strong_count(), 1);
+        cache.failed(&Error::Api("Map", 0x887a_0005u32 as i32));
+        assert!(cache.items.is_empty());
+        assert_eq!(gpu.strong_count(), 0);
+        cycle(&mut cache, area);
+        assert_eq!(cache.items.len(), 1);
+    }
+}

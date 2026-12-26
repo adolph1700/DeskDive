@@ -59,9 +59,11 @@ def conversation(messages):
 def chat_inputs(processor, messages):
     template = processor.apply_chat_template
     params = inspect.signature(template).parameters
+    accepts_kwargs = any(p.kind == p.VAR_KEYWORD for p in params.values())
     options = {}
-    if "enable_thinking" in params or any(p.kind == p.VAR_KEYWORD for p in params.values()):
-        options["enable_thinking"] = False
+    for flag in ("enable_thinking", "thinking"):
+        if flag in params or accepts_kwargs:
+            options[flag] = False
     return template(
         messages, add_generation_prompt=True, tokenize=True,
         return_tensors="pt", return_dict=True, **options,

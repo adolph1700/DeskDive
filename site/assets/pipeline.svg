@@ -42,7 +42,7 @@
     <!-- Interrupt cutoff branch from Policy & Confirm -->
     <path d="M 552 108 L 552 156 L 578 156" stroke="#E05A33" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#arrow-ember)"/>
     <rect x="584" y="134" width="340" height="44" rx="7" fill="#2A1713" stroke="#E05A33" stroke-width="1.25"/>
-    <text x="754" y="161" text-anchor="middle" fill="#FFD5C9" font-size="12" font-weight="500">Physical input / Esc x2 -&gt; &lt;100 ms release</text>
+    <text x="754" y="161" text-anchor="middle" fill="#FFD5C9" font-size="12" font-weight="500">Physical input / Esc x2 -&gt; &lt;=100 ms supervised bound</text>
 
     <!-- Side note under Capture -->
     <text x="36" y="161" fill="#9AA3B5" font-size="11.5">OS focus check: 2.3 us p50 (0 VRAM, 0 tokens)</text>

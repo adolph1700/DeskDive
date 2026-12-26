@@ -30,7 +30,7 @@ Most commands accept `--json` for machine-readable output (always English), plus
 | --- | --- | --- |
 | **Console & interactive** | `deskdive ui`<br>`deskdive run [--prompt TEXT] [--text-only] [--headless] [--review-policy POLICY] [--dev] [--transcript]` | Open the terminal console or start a direct voice/text session. `--dev` writes redacted model diagnostics to `stderr`. Both diagnostic flags require a standalone session and conflict with `--json`. |
 | **Daemon, session & recording** | `deskdive daemon start\|stop\|status\|run\|logs`<br>`deskdive session status\|pause\|resume\|stop\|reset`<br>`deskdive record start\|status\|stop` | Manage the single-writer background service, read bounded rotated operational logs (`daemon logs`), inspect or control the live session (including `confirmation_unavailable`, `hold`, `frame_tap`, `hud_visible`, and `error_pause` fields), or toggle default-off local screen recording. |
-| **Events** | `deskdive events --jsonl [--after N]` | Stream Schema `1` read-only `SessionFact` JSON lines from the daemon ring buffer after sequence `N` (requires `[session_events] enabled = true`). |
+| **Events** | `deskdive events --jsonl [--after N]` | Read a one-shot cursor batch of Schema `1` read-only `SessionFact` JSON lines from the daemon ring buffer after sequence `N` (requires `[session_events] enabled = true`). |
 | **Config & models** | `deskdive config show\|migrate`<br>`deskdive provider list\|add\|edit\|remove\|route\|test`<br>`deskdive credential list\|set\|remove` | Inspect/migrate `deskdive.toml`, wire named providers to roles, test reachability without leaking secrets, and store keys privately via stdin. |
 | **Host integration & MCP** | `deskdive connect <claude-code\|codex\|opencode\|cursor\|antigravity\|github-copilot>`<br>`deskdive disconnect <host>`<br>`deskdive mcp [--headless] [--review-policy POLICY] [--print-config]` | Register or remove DeskDive in coding agent configs, or serve the 6 desktop tools over JSON-RPC stdio. For DeepSeek Harness, use the [manual DSH recipes](#dsh-official-manual-recipes). |
 | **Memory & diagnostics** | `deskdive memory list\|add\|forget\|edit\|reload`<br>`deskdive self-check`<br>`deskdive doctor [--all-routes] [--auth]` | Manage private persistent memory, verify local capture/HUD/input monitoring, and check environment health. |
@@ -82,6 +82,8 @@ The report separates reachability, HTTP or realtime authentication, catalog avai
 
 > **GitHub Copilot CLI**: `deskdive connect github-copilot` (alias `copilot`) writes `mcpServers.deskdive` as `{"type":"local","command":"<absolute path>","args":["mcp"],"tools":["*"]}` to the user-level `~/.copilot/mcp-config.json`. If `COPILOT_HOME` is set it must be an absolute directory (blank is treated as unset, relative paths are rejected) and the file moves to `$COPILOT_HOME/mcp-config.json`. `--host-config <PATH>` overrides both. `deskdive disconnect github-copilot` removes only that exact entry; a customized `tools`, `env`, or `args` is left untouched. VS Code workspace config (`.vscode/mcp.json`) is not covered.
 
+> **Codex on Linux**: Codex does not pass display variables to MCP servers by default, so `deskdive connect codex` also writes `env_vars` with the names DeskDive needs (`WAYLAND_DISPLAY`, `DISPLAY`, `XDG_RUNTIME_DIR` and similar, never their values). Without them DeskDive starts with no display, and `session_status` reports `observe` and `act` as `false`. To fix an entry written by an earlier version, run `deskdive connect codex` again: it adds the list and reports `updated`. Entries you customized are left untouched.
+
 ### `--hud auto` and `--hud-monitor`
 
 - `--hud auto` tries to create an overlay. If the overlay is unavailable, the Owner can continue with `hud_visible: false` and `confirmation_available: false`. A missing display has [separate limits](./configuration.md#runtime-matrix).
@@ -94,7 +96,7 @@ The report separates reachability, HTTP or realtime authentication, catalog avai
 # Check host readiness in JSON
 deskdive doctor --json
 
-# Stream Schema 1 session facts starting from sequence 0
+# Read a one-shot cursor batch of Schema 1 session facts starting from sequence 0
 deskdive events --jsonl --after 0
 
 # Add an OpenAI-compatible provider (explicit --model required) and route brain to it
@@ -102,13 +104,13 @@ deskdive provider add local_vllm --kind openai-compat --endpoint http://127.0.0.
 deskdive provider route brain local_vllm
 
 # Store a secret via stdin without placing it in shell argv
-printf '%s\n' "$MY_API_KEY" | deskdive credential set work
+printf '%s\n' "$MY_API_KEY" | deskdive credential set work --stdin
 
 # Register DeskDive inside a coding agent host (preserves UTF-8 BOM if present)
 deskdive connect opencode
 
 # Preview v0.3 -> v0.4/v0.5 config migration before applying
-deskdive config migrate
+deskdive config migrate --preview
 ```
 
 ## 3. Compact status and refusal output

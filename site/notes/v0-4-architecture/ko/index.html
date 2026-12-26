@@ -125,7 +125,7 @@
       <text x="532" y="40" class="cs">Pill / Tray</text>
     </g>
 
-    <text x="440" y="114" text-anchor="middle" class="arr">local IPC v2 (0700 Unix socket with SUN_LEN fallback / SID-locked Named Pipe)</text>
+    <text x="440" y="114" text-anchor="middle" class="arr">local IPC v2 (0600 Unix socket in 0700 dir with SUN_LEN fallback / SID-locked Named Pipe)</text>
 
     <rect x="24" y="124" width="832" height="82" rx="12" fill="#FFFFFF" stroke="#D94E28" stroke-width="2"/>
     <text x="44" y="152" class="num">LAYER 02 · CORE</text>
@@ -198,14 +198,14 @@
 </figure>
         <ul>
           <li><strong>진입점 계층</strong>: <code>deskdive ui</code>(3단계 마법사와 4개 화면), 18개 <code>--json</code> CLI, <code>deskdive connect</code>(Claude Code / Codex / OpenCode / Cursor), 로컬 ACP 연동, 네이티브 HUD/트레이가 같은 IPC 경로를 사용합니다.</li>
-          <li><strong>상주 데몬과 안전 게이트</strong>: <code>runtime.lock</code> 단일 작성자 제어, <code>0700</code> Unix 소켓(<code>SUN_LEN</code> 초과 시 폴백) 및 현재 SID 제한 Windows Named Pipe. 물리 입력 일시 정지, 실행 모드, <code>Calm</code> 300 ms 가드는 모델과 MCP 외부에 있습니다.</li>
+          <li><strong>상주 데몬과 안전 게이트</strong>: <code>runtime.lock</code> 단일 작성자 제어, <code>0700</code> 디렉터리 내 <code>0600</code> Unix 소켓(<code>SUN_LEN</code> 초과 시 폴백) 및 현재 SID 제한 Windows Named Pipe. 물리 입력 일시 정지, 실행 모드, <code>Calm</code> 300 ms 가드는 모델과 MCP 외부에 있습니다.</li>
           <li><strong>5역할 추론 라우터</strong>: <code>version = 1</code> 설정에서 <code>Speech</code> / <code>Brain</code> / <code>Decide</code> / <code>Motor</code> / <code>Verify</code>를 해석합니다. <code>Brain</code>만 필수이며 기본 <code>direct</code> / <code>os</code>는 CUDA가 필요 없습니다.</li>
           <li><strong>4개 OS 백엔드</strong>: X11, Wayland, macOS, Windows가 동일 계약을 구현하고 미지원 안전 속성은 오류로 반환합니다.</li>
         </ul>
 
         <h2>v0.3 업그레이드</h2>
         <ul>
-          <li>기존 <code>v0.3</code> 설정(<code>[profiles.*]</code>)은 자동으로 로드됩니다. <code>deskdive config migrate</code>로 차이를 확인하고 <code>--apply</code>로 백업 후 변환할 수 있습니다.</li>
+          <li>기존 <code>v0.3</code> 설정(<code>[profiles.*]</code>)은 자동으로 로드됩니다. <code>deskdive config migrate --preview</code>로 차이를 확인하고 <code>--apply</code>로 백업 후 변환할 수 있습니다.</li>
           <li><code>deskdive run</code>, <code>deskdive mcp</code>(6개 도구), <code>deskdive doctor</code>는 호환됩니다. 새 기능은 선택 사항입니다.</li>
           <li><code>openai-compat</code>, <code>openai-responses</code>, <code>anthropic</code>, <code>gemini-http</code>, <code>ollama</code>, <code>openai-transcribe</code>, <code>cerebras</code>는 <code>model</code>을 명시해야 합니다.</li>
         </ul>

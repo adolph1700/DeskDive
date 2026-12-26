@@ -92,8 +92,12 @@ pub(crate) struct Read<'a> {
 }
 
 impl Read<'_> {
+    pub(super) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     pub(crate) fn retired(&self) -> bool {
-        self.epoch != self.owner.epoch.load(Ordering::Acquire)
+        self.epoch() != self.owner.epoch.load(Ordering::Acquire)
     }
 }
 

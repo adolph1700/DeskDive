@@ -2,6 +2,10 @@
 
 DeskDive observes desktop screens, optionally listens to microphone input, and dispatches mouse and keyboard actions on your computer under user supervision. Because desktop control carries real local consequences, a bug that lets DeskDive act more broadly than intended or disclose private content is a security issue even when no attacker is involved.
 
+## Official website and downloads
+
+Official website and downloads are published ONLY at `https://deskdive.dev/` and `https://github.com/lymvista/DeskDive/releases`. `deskdive.org` is an unofficial, unaffiliated third-party website and is not affiliated with DeskDive. Verify release archives against the published `SHA256SUMS` file before running them.
+
 ## Reporting a vulnerability
 
 Report suspected vulnerabilities privately through GitHub Security Advisories:
@@ -92,7 +96,7 @@ These guarantees cover different paths and should never be conflated:
 
 ### Launch modes and routing defaults
 
-Ordinary configuration defaults are `speech = "disabled"`, `brain = "disabled"`, `decide = "local"`, `motor = "direct"`, and `verify = "os"`. Separate credential-based auto-selection runs only when launching `deskdive run` without an explicit config file.
+Ordinary configuration defaults are `speech = "disabled"`, `brain = "disabled"`, `decide = "local"`, `motor = "direct"`, and `verify = "os"`. Separate credential-based auto-selection runs only when launching `deskdive run` without an explicit config file, and `deskdive doctor` also reads configured/environment credentials when reporting route readiness (`doctor --auth` sends authenticated checks).
 
 | Mode or command | What can leave the computer | When sharing stops / fallback |
 | --- | --- | --- |
@@ -121,10 +125,10 @@ Ordinary configuration defaults are `speech = "disabled"`, `brain = "disabled"`,
 | **Optional `speech_eot` / voice output** | `speech_eot` sends an 8-second PCM16 window without a model credential. Voice output (`/v1/audio/speech`) sends committed final replies without an API key and is disabled by default. | EOT failure accepts normal pause timing; TTS failure keeps the text reply. |
 | **Watch (default off)** | Changed passive frames and configured condition to the selected visual Decider. | Non-loopback routes require `allow_remote = true` and `max_calls`. Watch can keep running during session pause until daemon cancellation. |
 | **Frame Tap (default off)** | Clean RGB frames and geometry to a local authenticated subscriber. | Requires opt-in, visible indicator, clear entry evidence, and app coverage. Review or lost evidence stops sharing. |
-| **CLI diagnostics** | `self-check` is strictly local. `doctor` sends DNS/TCP/TLS/HTTP GET or WS probes (query stripped, no credentials; 404/405 may probe sibling `/models` or `/healthz` on the same origin). `doctor --auth` performs an authenticated realtime handshake with no user media. `provider test` uses the same unauthenticated probe. **`bench` and `bench --gui` can send real desktop captures to configured routes.** | Note: `provider test` without `--role` on an `opencode` profile without an explicit endpoint currently falls back to the legacy loopback URL instead of the hosted catalog default; pass `--role` or an explicit endpoint until fixed. |
-| **MCP, ACP uplinks, external surface, policy evaluator** | MCP sends requested JPEG/geometry/window metadata (or requested semantic snapshot) to the MCP host. ACP sends prompts and working directory to configured local executables. External policy evaluator receives step classification, app, and URL hostname (omits full payload and full URL). | External hosts and executables enforce their own network behavior. |
+| **CLI diagnostics** | `self-check` is strictly local. `doctor` sends DNS/TCP/TLS/HTTP GET or WS probes (query stripped, no credentials; 404/405 may probe sibling `/models` or `/healthz` on the same origin). `doctor --auth` performs authenticated HTTP catalog requests and realtime handshakes with no user media. `provider test` uses the same unauthenticated probe. **`bench` and `bench --gui` can send real desktop captures to configured routes.** | Note: `provider test` without `--role` on an `opencode` profile without an explicit endpoint currently falls back to the legacy loopback URL instead of the hosted catalog default; pass `--role` or an explicit endpoint until fixed. |
+| **MCP, foreground agent shells, external surface, policy evaluator** | MCP sends requested JPEG/geometry/window metadata (or requested semantic snapshot) to the MCP host. Foreground agent shells (ACP/NDJSON/text) send prompts and working directory to configured local executables (`uplink` was removed). External policy evaluator receives step classification, app, and URL hostname (omits full payload and full URL). | External hosts and executables enforce their own network behavior. |
 
-HTTP requests disable redirects, and realtime retries stay on the original configured URL. WebSocket transports respect environment-configured HTTP CONNECT and SOCKS5/5h proxies plus `NO_PROXY`. Model endpoints permit `http`, `https`, `ws`, and `wss`; encryption depends on the scheme you configure.
+HTTP requests disable redirects, and realtime retries stay on the original configured URL. WebSocket transports respect environment-configured HTTP CONNECT and SOCKS5/5h proxies plus `NO_PROXY`. When no explicit proxy environment rule applies, HTTP and WebSocket transports consult system proxy settings on macOS and Windows. Model endpoints permit `http`, `https`, `ws`, and `wss`; encryption depends on the scheme you configure.
 
 ## Where data lives on disk
 
@@ -137,14 +141,14 @@ Let `D` denote `~/.config/deskdive`.
 | `D/memory/<profile>.md` | Optional persistent reference text (default `default`, 1,500 chars) | Private directory and upgrading read; drafts survive conflicts for recovery |
 | `D/telemetry/usage-YYYY-MM-DD.jsonl` | UTC time, role, sanitized provider/model ID, token/image counts, retries, estimated cost | Private daily append (`0700`/`0600` Unix, native Win32 DACL) |
 | `D/telemetry/history-YYYY-MM-DD.jsonl` | Session/turn IDs, state, timing, action classes, normalized points, confirmation flags (no prompt text or pixels) | Same private ledger |
-| `D/run/deskdive.sock`, `.controller`, `.tap` (+ `.lock`) | Unix IPC endpoints and daemon nonce metadata (`$XDG_RUNTIME_DIR` or `/tmp/deskdive-<uid>-<hash>/` fallback) | Directory `0700`, socket/lock `0600`, matching UID |
+| `D/run/deskdive.sock`, `.controller`, `.tap` (+ `.lock`), or `D/run/x11-<N>/` | Unix IPC endpoints and daemon nonce metadata (per-display X11 scoping under `run/x11-<N>/`; `$XDG_RUNTIME_DIR` or `/tmp/deskdive-<uid>-<hash>/` fallback) | Directory `0700`, socket/lock `0600`, matching UID |
 | `\\.\pipe\deskdive-ipc-<SID>` | Windows local IPC named pipes | Current-user DACL, remote clients rejected, client verifies owner SID |
-| `D/run/daemon.log`, `.1`, `.lock` | Bounded operational logs (default `warn`, `2 MiB x 2`, range `4 KiB-16 MiB`; `0` disables log files) | Private upgrading opens, exclusive writer lock, nonblocking 256-slot queue |
+| `D/run/daemon.log`, `.1`, `.lock` (or under `D/run/x11-<N>/`) | Bounded operational logs (default `warn`, `2 MiB x 2`, range `4 KiB-16 MiB`; `0` disables log files) | Private upgrading opens, exclusive writer lock, nonblocking 256-slot queue |
 | `D/recordings/*.mp4` (and `.part`/sidecars) | Opt-in screen recordings (HUD inclusion defaults true) | Unix dir requests `0700`; native media writers do not share universal `private_fs` ACL parity or crash-safe temp cleanup |
 | `<screenshots.dir>/deskdive-<UUID>.png` | Explicitly provisioned still export | Private staged file, identity/permission recheck, non-overwriting publish |
 | `D/screencast/screencast-token` | Opt-in Wayland ScreenCast selection restore token | Directory `0700`, file `0600`, single-link, directory-relative `O_NOFOLLOW` |
 | `$XDG_RUNTIME_DIR/deskdive-shot-<UUID>/` | KDE Spectacle full-screen temp capture and isolated config dir | Both directories request `0700`; recursive cleanup on normal drop |
-| `D/run/runtime.lock`, `surface.lock`, `D/session` | Local ownership locks and remembered Linux session choice | Standard files inside config/runtime dirs |
+| `D/run/runtime.lock` (shared root lock), `surface.lock`, `D/session` | Local ownership locks (including per-display `D/run/x11-<N>/` scopes) and remembered Linux session choice | Standard files inside config/runtime dirs |
 | `<bench-output>/{samples.jsonl,summary.json,summary.csv}` | Operator-run benchmark outputs | Standard files in operator-chosen directory |
 
 Windows private file and directory permissions are created and verified directly through native Win32 security descriptor APIs (`src/private_fs/windows.rs`) without spawning `powershell.exe`. On Unix, `private_fs` enforces `0700`/`0600`, effective UID matching, single hard-link checks where required, and explicit symlink rejection (`O_NOFOLLOW`). On Windows, reparse points are rejected in both metadata and opened handles.
@@ -165,20 +169,20 @@ This reduces the lifetime of sensitive data in application memory. It does not g
 
 ## Threat model and OWASP Agentic (`ASI01-ASI10`) safeguards
 
-No LLM-based desktop agent can guarantee complete immunity to indirect prompt steering from web pages, documents, or app UI text. DeskDive limits blast radius in OS and execution-layer code. Test counts in parentheses are direct `#[test]` / `#[tokio::test]` declarations in each source file (including conditional and ignored checks).
+No LLM-based desktop agent can guarantee complete immunity to indirect prompt steering from web pages, documents, or app UI text. DeskDive limits blast radius in OS and execution-layer code. Reproducible suite names are listed below and under `Verify it yourself`.
 
 | OWASP Agentic Category | Implemented controls and honest limits | Primary anchors and tests |
 | --- | --- | --- |
-| **ASI01 Agent Goal Hijack** | Screen content is treated as data, memory as non-authoritative reference material, and every proposal passes local admission. Indirect steering remains possible. | `src/control/owner/admission.rs` · `tests/safety_v04_suite.rs` (38) |
-| **ASI02 Tool Misuse & Exploitation** | Typed tool parsing, execution modes, action rules, local escalation, and target preflight. Effectiveness depends on classification and OS evidence. | `src/control/policy.rs`, `src/control/execution.rs` · `tests/mcp_suite.rs` (48), `tests/block_suite.rs` (23) |
-| **ASI03 Identity & Privilege Abuse** | Single foreground grant, revocable epochs, committed proposal IDs, and same-user OS IPC identity (`peer_cred` UID on Unix, owner SID on Windows). | `src/control/owner/authority.rs`, `src/daemon/ipc/` · `tests/authority_suite.rs` (38), `tests/daemon_suite.rs` (45) |
-| **ASI04 Agentic Supply Chain** | Validated executable presets, bounded local skin loading, installer `SHA256SUMS` verification, and separated signing workflow. External agents remain separate trust decisions. | `src/daemon/uplink.rs`, `scripts/install.sh` · `tests/installer_bad_checksum.rs` (1) |
-| **ASI05 Unexpected Code Execution** | Typed desktop proposals, native target checks, explicit argv arrays (no shell string concatenation), and cleared helper environments (Job Objects on Windows). | `src/subprocess/mod.rs`, `src/control/native.rs` · `tests/supervised_suite.rs` (8) |
-| **ASI06 Memory & Context Poisoning** | Profile-scoped memory, trusted write origins, content checks, revision-checked writes, and reference-only prompt framing. Filters cannot judge semantic trustworthiness. | `src/config/memory.rs`, `src/control/owner/dialogue/turn.rs` · `tests/memory_suite.rs` (19), `tests/reset_session_suite.rs` (6) |
-| **ASI07 Insecure Inter-Agent Comm** | Closed IPC request enum, version checks, bounded frames, daemon nonce validation on extensions. External MCP hosts and agents remain outside DeskDive's control. | `src/daemon/ipc.rs`, `src/surface/local.rs` · `tests/daemon_suite.rs` (45) |
-| **ASI08 Cascading Failures** | Cancellation, deadlines, bounded recovery, session spend limits, and preservation of uncertain action outcomes without blind retry. | `src/models/brain/transport.rs`, `src/control/owner/session.rs` · `tests/fault_matrix_suite.rs` (18, 2 ignored), `tests/host_suite.rs` (37) |
-| **ASI09 Human-Agent Trust Exploitation** | Private `ReviewApproval` type constructible only by control code, verified physical origin, matching presentation ID, refreshed evidence, and deadlines. No MCP confirm tool exists. | `src/control/owner/review.rs`, `src/mcp.rs` · `tests/mcp_suite.rs` (48), `tests/control_suite.rs` (206) |
-| **ASI10 Rogue Agents** | Physical takeover, `Esc` twice (`350 ms` window), HUD `Stop`, epoch revocation, hold release, and late-edge reconciliation. Depends on OS monitor and input backend. | `src/control/owner/intervention.rs`, `src/control/hold.rs` · `tests/authority_suite.rs` (38), `tests/safety_v04_suite.rs` (38) |
+| **ASI01 Agent Goal Hijack** | Screen content is treated as data, memory as non-authoritative reference material, and every proposal passes local admission. Indirect steering remains possible. | `src/control/owner/admission.rs` · `tests/safety_v04_suite.rs` |
+| **ASI02 Tool Misuse & Exploitation** | Typed tool parsing, execution modes, action rules, local escalation, and target preflight. Effectiveness depends on classification and OS evidence. | `src/control/policy.rs`, `src/control/execution.rs` · `tests/mcp_suite.rs`, `tests/block_suite.rs` |
+| **ASI03 Identity & Privilege Abuse** | Single foreground grant, revocable epochs, committed proposal IDs, and same-user OS IPC identity (`peer_cred` UID on Unix, owner SID on Windows). | `src/control/owner/authority.rs`, `src/daemon/ipc/` · `tests/authority_suite.rs`, `tests/daemon_suite.rs` |
+| **ASI04 Agentic Supply Chain** | Validated executable presets, bounded local skin loading, installer `SHA256SUMS` verification, and separated signing workflow. External agents remain separate trust decisions. | `src/connect/descriptor.rs`, `scripts/install.sh` · `tests/shell_suite.rs`, `tests/installer_bad_checksum.rs` |
+| **ASI05 Unexpected Code Execution** | Typed desktop proposals, native target checks, explicit argv arrays (no shell string concatenation), and cleared helper environments (Job Objects on Windows). | `src/subprocess/mod.rs`, `src/control/native.rs` · `tests/supervised_suite.rs` |
+| **ASI06 Memory & Context Poisoning** | Profile-scoped memory, trusted write origins, content checks, revision-checked writes, and reference-only prompt framing. Filters cannot judge semantic trustworthiness. | `src/config/memory.rs`, `src/control/owner/dialogue/turn.rs` · `tests/memory_suite.rs`, `tests/reset_session_suite.rs` |
+| **ASI07 Insecure Inter-Agent Comm** | Closed IPC request enum, version checks, bounded frames, daemon nonce validation on extensions. External MCP hosts and agents remain outside DeskDive's control. | `src/daemon/ipc.rs`, `src/surface/local.rs` · `tests/daemon_suite.rs` |
+| **ASI08 Cascading Failures** | Cancellation, deadlines, bounded recovery, session spend limits, and preservation of uncertain action outcomes without blind retry. | `src/models/brain/transport.rs`, `src/control/owner/session.rs` · `tests/fault_matrix_suite.rs`, `tests/host_suite.rs` |
+| **ASI09 Human-Agent Trust Exploitation** | Private `ReviewApproval` type constructible only by control code, verified physical origin, matching presentation ID, refreshed evidence, and deadlines. No MCP confirm tool exists. | `src/control/owner/review.rs`, `src/mcp.rs` · `tests/mcp_suite.rs`, `tests/control_suite.rs` |
+| **ASI10 Rogue Agents** | Physical takeover, `Esc` twice (`350 ms` window), HUD `Stop`, epoch revocation, hold release, and late-edge reconciliation. Depends on OS monitor and input backend. | `src/control/owner/intervention.rs`, `src/control/hold.rs` · `tests/authority_suite.rs`, `tests/safety_v04_suite.rs` |
 
 Key precision notes:
 
@@ -212,7 +216,7 @@ cargo test --locked --test fault_matrix_suite
 
 Platform-specific checks:
 
-- **Linux CI parity**: `xvfb-run -a cargo test --locked` and `xvfb-run -a cargo test --locked --features wayland`.
+- **Linux CI parity**: CI executes suites with `cargo nextest run --locked --profile ci` under `xvfb-run -a` (default, `system_ca_store`, and `--features wayland`); `cargo test --locked` remains supported locally.
 - **Windows**: `cargo test --locked --lib private_fs::`, `cargo test --locked --test native_win32_suite private_store::`, and (with NTFS symlink privilege) `cargo test --locked --test native_win32_suite private_store::file_reparse_point_never_opens_or_appends_to_private_target -- --ignored --exact`.
 - **macOS**: `cargo test --locked --test native_macos_suite`.
 
@@ -224,8 +228,8 @@ Every pull request diff (including tests, build scripts, workflows, and agent in
 
 - Fork PR CI runs in `.github/workflows/ci.yml` with `contents: read` and `persist-credentials: false`, with zero signing or release credentials.
 - No `pull_request_target` workflow exists. Scheduled triage (`pr-gate.yml`, `stale.yml`) performs API-only operations without checking out PR code.
-- Windows release signing is isolated to its dedicated job inside `.github/workflows/release.yml`, separate from build jobs and publication.
-- Workflow supply-chain hardening: all 11 tag-based GitHub Actions across the five workflow files are pinned to immutable 40-character commit SHAs (`dtolnay/rust-toolchain@stable` continues tracking upstream Rust stable patches), and `pages.yml` scopes `pages: write` and `id-token: write` strictly to its `deploy` job.
+- Windows release signing runs in the dedicated `build-windows` job inside `.github/workflows/release.yml` (gated by `vars.SIGNPATH_RELEASE_ENABLED == 'true'` or manual `workflow_dispatch`), separate from Linux/macOS builds and the `publish` job.
+- Workflow supply-chain hardening: 30 of 32 GitHub Action references across the five workflow files are pinned to immutable 40-character commit SHAs (the two `dtolnay/rust-toolchain@stable` references in `release.yml` continue tracking upstream Rust stable patches), and `pages.yml` scopes `pages: write` and `id-token: write` strictly to its `deploy` job.
 
 ## Official distribution channels, code signing, and audit status
 
@@ -233,7 +237,7 @@ Official DeskDive binaries, install scripts, and `SHA256SUMS` are published only
 
 ### Current signing and audit status
 
-- **Windows code signing**: Free code signing infrastructure is integrated via [SignPath.io](https://signpath.io/) with certificate issuance by [SignPath Foundation](https://signpath.org/) for Windows release artifacts built from public source via GitHub Actions (`.github/workflows/release.yml`). **The Windows release signing certificate is currently pending issuance from SignPath Foundation**; until issued, verify official Windows builds via `SHA256SUMS`.
+- **Windows code signing**: Free code signing infrastructure is integrated via [SignPath.io](https://signpath.io/) with certificate issuance by [SignPath Foundation](https://signpath.org/) for Windows release artifacts built from public source via GitHub Actions (`.github/workflows/release.yml`). **While the production certificate completes issuance, Windows release archives ship unsigned and are verified via `SHA256SUMS` (signing steps remain intact behind `vars.SIGNPATH_RELEASE_ENABLED`); signed Windows releases resume once `release-signing` is active.**
 - **macOS code signing**: macOS binaries are currently unsigned and not notarized. Clear quarantine with `xattr -d com.apple.quarantine` after verifying `SHA256SUMS`, or build from source.
 - **Third-party security audit**: DeskDive has not yet completed a paid independent third-party penetration test. All source code, dependency lockfiles, threat-model documentation, and regression suites are open for public audit.
 

@@ -3,24 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DeskDive | v0.5.0 아키텍처, 로깅 및 저장소 보안 강화</title>
-  <meta name="description" content="DeskDive v0.5.0 (한국어): bounded operational logging, native Win32 DACL storage, zeroize credential buffers, Copilot CLI connect, and verified binary sizes.">
+  <title>DeskDive | v0.5.0 아키텍처, Agent Shell 및 보호된 워크플로우</title>
+  <meta name="description" content="DeskDive v0.5.0(한국어): uplink 제거, 14+1 agent_shell 프리셋, workflow_v1, 제한된 로깅, Win32 DACL, Beat 1 SHA256SUMS 배포 정책.">
   <link rel="canonical" href="https://deskdive.dev/notes/v0-5-architecture/ko/">
   <link rel="icon" type="image/png" href="../../../assets/favicon.png">
   <link rel="alternate" type="text/plain" href="https://deskdive.dev/llms.txt" title="DeskDive LLM Context">
   <link rel="alternate" type="text/plain" href="https://deskdive.dev/llms-full.txt" title="DeskDive Full LLM Context">
   <link rel="stylesheet" href="../../../assets/fonts/fonts.css">
   <link rel="stylesheet" href="../../../styles.css">
-  <meta property="og:title" content="DeskDive | v0.5.0 아키텍처, 로깅 및 저장소 보안 강화">
-  <meta property="og:description" content="DeskDive v0.5.0 (한국어): bounded operational logging, native Win32 DACL storage, zeroize credential buffers, Copilot CLI connect, and verified binary sizes.">
+  <meta property="og:title" content="DeskDive | v0.5.0 아키텍처, Agent Shell 및 보호된 워크플로우">
+  <meta property="og:description" content="DeskDive v0.5.0(한국어): uplink 제거, 14+1 agent_shell 프리셋, workflow_v1, 제한된 로깅, Win32 DACL, Beat 1 SHA256SUMS 배포 정책.">
   <meta property="og:type" content="article">
   <meta property="og:url" content="https://deskdive.dev/notes/v0-5-architecture/ko/">
   <meta property="og:image" content="https://deskdive.dev/assets/og.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="DeskDive | v0.5.0 아키텍처, 로깅 및 저장소 보안 강화">
-  <meta name="twitter:description" content="DeskDive v0.5.0 (한국어): bounded operational logging, native Win32 DACL storage, zeroize credential buffers, Copilot CLI connect, and verified binary sizes.">
+  <meta name="twitter:title" content="DeskDive | v0.5.0 아키텍처, Agent Shell 및 보호된 워크플로우">
+  <meta name="twitter:description" content="DeskDive v0.5.0(한국어): uplink 제거, 14+1 agent_shell 프리셋, workflow_v1, 제한된 로깅, Win32 DACL, Beat 1 SHA256SUMS 배포 정책.">
   <meta name="twitter:image" content="https://deskdive.dev/assets/og.png">
   <link rel="alternate" hreflang="en" href="https://deskdive.dev/notes/v0-5-architecture/">
   <link rel="alternate" hreflang="zh-CN" href="https://deskdive.dev/notes/v0-5-architecture/zh-cn/">
@@ -37,10 +37,10 @@
   "@graph": [
     {
       "@type": "Article",
-      "headline": "v0.5.0 아키텍처, 로깅 및 저장소 보안 강화",
-      "description": "What shipped to main in DeskDive v0.5.0 and how signing and release gating proceed.",
-      "datePublished": "2026-12-23",
-      "dateModified": "2026-12-23",
+      "headline": "v0.5.0 아키텍처, Agent Shell 및 보호된 워크플로우",
+      "description": "DeskDive v0.5.0(한국어): uplink 제거, 14+1 agent_shell 프리셋, workflow_v1, 제한된 로깅, Win32 DACL, Beat 1 SHA256SUMS 배포 정책.",
+      "datePublished": "2026-12-26",
+      "dateModified": "2026-12-26",
       "mainEntityOfPage": "https://deskdive.dev/notes/v0-5-architecture/ko/",
       "image": "https://deskdive.dev/assets/og.png",
       "author": {
@@ -50,7 +50,10 @@
       "publisher": {
         "@type": "Organization",
         "name": "DeskDive",
-        "url": "https://deskdive.dev/"
+        "url": "https://deskdive.dev/",
+        "sameAs": [
+          "https://github.com/lymvista/DeskDive"
+        ]
       }
     },
     {
@@ -65,7 +68,7 @@
         {
           "@type": "ListItem",
           "position": 2,
-          "name": "v0.5.0 아키텍처, 로깅 및 저장소 보안 강화",
+          "name": "v0.5.0 아키텍처, Agent Shell 및 보호된 워크플로우",
           "item": "https://deskdive.dev/notes/v0-5-architecture/ko/"
         }
       ]
@@ -88,12 +91,16 @@
     </div>
   </header>
 
+  <div role="note" style="background:rgba(217,78,40,.08);border-bottom:1px solid rgba(217,78,40,.22);padding:7px 16px;font-size:13px;line-height:1.45;text-align:center">
+    <div class="wrap">공식 웹사이트: <a href="https://deskdive.dev/">deskdive.dev</a> · <a href="https://github.com/lymvista/DeskDive/releases">github.com/lymvista/DeskDive/releases</a></div>
+  </div>
+
   <main>
     <section class="page-hero">
       <div class="wrap">
         <div class="breadcrumb"><a href="../../../">DeskDive</a> / <a href="../../../notes/">Notes</a> / v0.5.0</div>
-        <h1 class="page-title">v0.5.0 아키텍처, 로깅 및 저장소 보안 강화</h1>
-        <p class="page-lead">2026년 12월 23일. <code>v0.5.0</code> 코드는 <code>main</code>에 반영되어 Linux, macOS, Windows CI를 통과했습니다. 정식 릴리스는 SignPath Foundation의 Windows 인증서 발급을 기다리고 있습니다.</p>
+        <h1 class="page-title">v0.5.0 아키텍처, Agent Shell 및 보호된 워크플로우</h1>
+        <p class="page-lead">2026년 12월 25일. <code>v0.5.0</code>은 포그라운드 <code>agent_shell</code>, 보호된 <code>workflow_v1</code>, 제한된 로깅, 4개 환경 강화를 포함합니다. Beat 1에서는 GitHub Actions 빌드와 <code>SHA256SUMS</code>로 배포합니다.</p>
         <nav class="lang-strip" aria-label="Note language">
           <a href="../../../notes/v0-5-architecture/">English</a>
           <a href="../../../notes/v0-5-architecture/zh-cn/">简体中文</a>
@@ -111,14 +118,14 @@
         <div class="article-section">
           <h2>v0.5.0 주요 변경</h2>
           <ul>
-            <li><strong>제한된 운영 로그 (<code>src/logging/</code>):</strong> 256 슬롯 논블로킹 큐, <code>2 MiB x 2</code> 순환, <code>max_file_bytes = 0</code> 무파일 모드, 출력 마스킹 및 28개 테스트.</li>
-            <li><strong>네이티브 보안 저장 (<code>src/private_fs/</code>):</strong> <code>powershell.exe</code> 없는 Win32 DACL, Unix <code>0700</code>/<code>0600</code>, 심볼릭 링크 및 리파스 포인트 거부.</li>
-            <li><strong>메모리 정리 (<code>zeroize 1.9.2</code>):</strong> 지정된 자격 증명 버퍼를 drop 시 지우며 OS 한계를 투명하게 문서화했습니다.</li>
-            <li><strong>코딩 에이전트 지원:</strong> GitHub Copilot CLI (<code>deskdive connect github-copilot</code>) 추가로 총 6개 호스트를 지원합니다.</li>
-            <li><strong>용량 기준:</strong> 검증된 6개 빌드가 모두 <code>13.486-17.041 MiB</code>로 <code>21 MiB</code> 상한 이내입니다.</li>
+            <li><strong>포그라운드 Agent(<code>agent_shell</code>):</strong> 14개 프리셋과 <code>custom</code> 지원, 기존 <code>uplink</code> 제거(<code>cline</code>은 <code>desktop = "off"</code> 필수).</li>
+            <li><strong>보호된 워크플로우(<code>workflow_v1</code>):</strong> 최대 12단계, 3개 체크포인트, 4장 이미지(단계별 정책 검사 유지).</li>
+            <li><strong>로깅 및 저장소:</strong> 256슬롯 큐, 30개 테스트 카나리아 스위트, Win32 DACL, Unix <code>0700</code>/<code>0600</code>, X11 <code>run/x11-N/</code>.</li>
+            <li><strong>코딩 Agent 호스트:</strong> GitHub Copilot CLI 포함 6개 호스트 지원.</li>
+            <li><strong>바이너리 크기:</strong> 6개 <code>acc5e6b</code> 빌드 모두 <code>14.342-18.057 MiB</code>(상한 <code>21 MiB</code>, <code>392</code>개 패키지).</li>
           </ul>
           <div class="cta-strip">
-            <a class="btn btn-primary" href="../../../what-leaves-your-computer/">보안 및 개인정보 보기</a>
+            <a class="btn btn-primary" href="../../../what-leaves-your-computer/">보안 및 개인정보 안내</a>
             <a class="btn btn-secondary" href="../../../inside-deskdive/">벤치마크 보기</a>
           </div>
         </div>
@@ -136,6 +143,8 @@
           <a href="../../../inside-deskdive/">Inside DeskDive</a>
           <a href="../../../linux/">Linux</a>
           <a href="../../../windows/">Windows</a>
+          <a href="../../../macos/">macOS</a>
+          <a href="../../../verify-downloads/">Verify Downloads</a>
           <a href="../../../media-kit/">Media Kit</a>
           <a href="../../../llms.txt">llms.txt</a>
           <a href="../../../llms-full.txt">llms-full.txt</a>
@@ -145,6 +154,7 @@
         </div>
         <span>MIT OR Apache-2.0 · 2026</span>
       </div>
+      <p style="margin:0;font-size:12px;color:var(--muted,inherit);opacity:.88">공식 사이트: <a href="https://deskdive.dev/">deskdive.dev</a> · <a href="https://github.com/lymvista/DeskDive">github.com/lymvista/DeskDive</a></p>
       <div class="footer-langs" aria-label="Languages">
         <a href="../../../">English</a>
         <a href="../../../zh/">简体中文</a>

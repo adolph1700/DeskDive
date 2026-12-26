@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DeskDive vs OpenAI Skydive | Fair Open-Source Comparison</title>
-  <meta name="description" content="Factual comparison of DeskDive v0.5.0 and OpenAI Skydive as of December 23, 2026: licensing, models, Linux support, pricing, MCP, and code-signing tradeoffs.">
+  <meta name="description" content="Factual comparison of DeskDive and OpenAI Skydive as of December 26, 2026: licensing, models, Linux support, pricing, MCP, and code-signing tradeoffs.">
   <link rel="canonical" href="https://deskdive.dev/openai-skydive-alternative/">
   <link rel="icon" type="image/png" href="../assets/favicon.png">
   <link rel="alternate" type="text/plain" href="https://deskdive.dev/llms.txt" title="DeskDive LLM Context">
@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="../assets/fonts/fonts.css">
   <link rel="stylesheet" href="../styles.css">
   <meta property="og:title" content="DeskDive vs OpenAI Skydive | Fair Open-Source Comparison">
-  <meta property="og:description" content="Factual comparison of DeskDive v0.5.0 and OpenAI Skydive as of December 23, 2026: licensing, models, Linux support, pricing, MCP, and code-signing tradeoffs.">
+  <meta property="og:description" content="Factual comparison of DeskDive and OpenAI Skydive as of December 26, 2026: licensing, models, Linux support, pricing, MCP, and code-signing tradeoffs.">
   <meta property="og:type" content="article">
   <meta property="og:url" content="https://deskdive.dev/openai-skydive-alternative/">
   <meta property="og:image" content="https://deskdive.dev/assets/og.png">
@@ -20,8 +20,13 @@
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="DeskDive vs OpenAI Skydive | Fair Open-Source Comparison">
-  <meta name="twitter:description" content="Factual comparison of DeskDive v0.5.0 and OpenAI Skydive as of December 23, 2026: licensing, models, Linux support, pricing, MCP, and code-signing tradeoffs.">
+  <meta name="twitter:description" content="Factual comparison of DeskDive and OpenAI Skydive as of December 26, 2026: licensing, models, Linux support, pricing, MCP, and code-signing tradeoffs.">
   <meta name="twitter:image" content="https://deskdive.dev/assets/og.png">
+  <link rel="alternate" hreflang="en" href="https://deskdive.dev/openai-skydive-alternative/">
+  <link rel="alternate" hreflang="zh-CN" href="https://deskdive.dev/zh/openai-skydive-alternative/">
+  <link rel="alternate" hreflang="de" href="https://deskdive.dev/de/openai-skydive-alternative/">
+  <link rel="alternate" hreflang="pt-BR" href="https://deskdive.dev/pt-br/openai-skydive-alternative/">
+  <link rel="alternate" hreflang="x-default" href="https://deskdive.dev/openai-skydive-alternative/">
   <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -29,9 +34,9 @@
     {
       "@type": "Article",
       "headline": "DeskDive vs OpenAI Skydive",
-      "description": "Balanced comparison of licensing, model flexibility, OS coverage, signing status, and tradeoffs as of December 23, 2026.",
-      "datePublished": "2026-12-23",
-      "dateModified": "2026-12-23",
+      "description": "Balanced comparison of licensing, model flexibility, OS coverage, signing status, and tradeoffs as of December 26, 2026.",
+      "datePublished": "2026-12-15",
+      "dateModified": "2026-12-26",
       "mainEntityOfPage": "https://deskdive.dev/openai-skydive-alternative/",
       "image": "https://deskdive.dev/assets/og.png",
       "author": {
@@ -41,7 +46,10 @@
       "publisher": {
         "@type": "Organization",
         "name": "DeskDive",
-        "url": "https://deskdive.dev/"
+        "url": "https://deskdive.dev/",
+        "sameAs": [
+          "https://github.com/lymvista/DeskDive"
+        ]
       }
     },
     {
@@ -79,12 +87,16 @@
     </div>
   </header>
 
+  <div role="note" style="background:rgba(217,78,40,.08);border-bottom:1px solid rgba(217,78,40,.22);padding:7px 16px;font-size:13px;line-height:1.45;text-align:center">
+    <div class="wrap">Official site: <a href="https://deskdive.dev/">deskdive.dev</a> · <a href="https://github.com/lymvista/DeskDive/releases">github.com/lymvista/DeskDive/releases</a> · <a href="https://deskdive.dev/verify-downloads/">Verify SHA256SUMS</a></div>
+  </div>
+
   <main>
     <section class="page-hero">
       <div class="wrap">
         <div class="breadcrumb"><a href="../">DeskDive</a> / vs OpenAI Skydive</div>
         <h1 class="page-title">DeskDive vs OpenAI Skydive</h1>
-        <p class="page-lead">Side-by-side comparison of licensing, model choice, operating systems, data boundaries, and practical tradeoffs as of December 23, 2026.</p>
+        <p class="page-lead">Side-by-side comparison of licensing, model choice, operating systems, data boundaries, and practical tradeoffs as of December 25, 2026.</p>
       </div>
     </section>
 
@@ -94,8 +106,8 @@
           <h2>Summary</h2>
           <p><strong>OpenAI Skydive</strong> fits macOS and Windows users who already pay for ChatGPT Pro ($100-$500/mo) or Business Premium ($125/mo) and want a zero-config first-party desktop feature tuned exclusively around OpenAI models. <strong>DeskDive</strong> fits developers and teams who want open-source code (<code>MIT OR Apache-2.0</code>), Linux (X11 and Wayland) support, any model or local offline loop, stdio MCP integration, and auditable local safety gates.</p>
           <div class="media-card">
-            <img src="../assets/deskdive-benchmarks.png" alt="DeskDive v0.5 compared with OpenAI Skydive and measured latency strip" width="1920" height="1080">
-            <div class="media-caption">DeskDive v0.5 comparison against OpenAI Skydive alongside verified December 2026 binary sizes, OS focus checks, capture, takeover release, and local Dexter pointer latency.</div>
+            <img src="../assets/deskdive-benchmarks.png" alt="DeskDive v0.5 measured builds and platform timings" width="1200" height="680">
+            <div class="media-caption">DeskDive v0.5 measured fat-LTO stripped reference builds under the 21 MiB ceiling alongside separated Linux X11, Wayland, macOS M4, and Windows KVM timings and explicitly unmeasured hardware-gated items.</div>
           </div>
           <div class="callout">
             <strong>Choosing between desktop automation architectures</strong>
@@ -104,7 +116,7 @@
         </div>
 
         <div class="article-section">
-          <h2>Comparison matrix (as of December 23, 2026)</h2>
+          <h2>Comparison matrix (as of December 25, 2026)</h2>
           <div class="table-wrap">
             <table>
               <thead>
@@ -132,7 +144,7 @@
                 <tr><th>Metric</th><th>Platform / condition</th><th>Result</th></tr>
               </thead>
               <tbody>
-                <tr><td><strong>Binary size</strong></td><td>v0.5.0 stripped fat-LTO (macOS / Win / Linux)</td><td><strong>13.5-17.0 MiB</strong> (&lt;= 21 MiB ceiling)</td></tr>
+                <tr><td><strong>Binary size</strong></td><td>v0.5.0 stripped fat-LTO (macOS / Win / Linux)</td><td><strong>14.3-18.1 MiB</strong> (&lt;= 21 MiB ceiling)</td></tr>
                 <tr><td><strong>OS focus check</strong></td><td>Linux X11 (<code>verify_os</code>)</td><td><strong>2.3 us p50</strong> (0 VRAM, 0 tokens)</td></tr>
                 <tr><td><strong>1080p capture</strong></td><td>Linux X11 <code>MIT-SHM</code> (i9-14900KF + RTX 4090)</td><td><strong>5.74 ms p50</strong> / 8.71 ms p95</td></tr>
                 <tr><td><strong>20-step GUI loop</strong></td><td>Linux X11 (<code>os_gui_20</code>)</td><td><strong>49.32 ms / step</strong> (~20 actions/s)</td></tr>
@@ -158,6 +170,9 @@
           </div>
           <div class="cta-strip">
             <a class="btn btn-primary" href="../skydive-cost-math/">Read Skydive quota math</a>
+            <a class="btn btn-secondary" href="../openai-skydive-alternative-eu-uk/">EEA, UK &amp; Switzerland notes</a>
+            <a class="btn btn-secondary" href="../macos/">macOS guide</a>
+            <a class="btn btn-secondary" href="../verify-downloads/">Verify downloads</a>
             <a class="btn btn-secondary" href="../what-leaves-your-computer/">Read Privacy &amp; Security guide</a>
           </div>
         </div>
@@ -175,6 +190,8 @@
           <a href="../inside-deskdive/">Inside DeskDive</a>
           <a href="../linux/">Linux</a>
           <a href="../windows/">Windows</a>
+          <a href="../macos/">macOS</a>
+          <a href="../verify-downloads/">Verify Downloads</a>
           <a href="../media-kit/">Media Kit</a>
           <a href="../llms.txt">llms.txt</a>
           <a href="../llms-full.txt">llms-full.txt</a>
@@ -184,6 +201,7 @@
         </div>
         <span>MIT OR Apache-2.0 · 2026</span>
       </div>
+      <p style="margin:0;font-size:12px;color:var(--muted,inherit);opacity:.88">Official site: <a href="https://deskdive.dev/">deskdive.dev</a> · <a href="https://github.com/lymvista/DeskDive">github.com/lymvista/DeskDive</a></p>
       <div class="footer-langs" aria-label="Languages">
         <a href="../">English</a>
         <a href="../zh/">简体中文</a>

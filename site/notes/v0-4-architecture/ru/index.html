@@ -125,7 +125,7 @@
       <text x="530" y="40" class="cs">Pill / Tray</text>
     </g>
 
-    <text x="440" y="114" text-anchor="middle" class="arr">локальный IPC v2 (0700 Unix socket с fallback / Named Pipe с текущим SID)</text>
+    <text x="440" y="114" text-anchor="middle" class="arr">локальный IPC v2 (0600 Unix socket в каталоге 0700 с fallback / Named Pipe с текущим SID)</text>
 
     <rect x="24" y="124" width="832" height="82" rx="12" fill="#FFFFFF" stroke="#D94E28" stroke-width="2"/>
     <text x="44" y="152" class="num">СЛОЙ 02 · ЯДРО</text>
@@ -198,7 +198,7 @@
 </figure>
         <ul>
           <li><strong>Точки входа (<code>src/cli/</code>, <code>src/tui/</code>, <code>src/mcp.rs</code>, <code>src/connect/</code>, <code>src/overlay/</code>, <code>src/tray/</code>)</strong>: используют один и тот же IPC демона и контур управления. <code>deskdive ui</code> содержит мастер из 3 шагов и 4 экрана (<code>Live</code>, <code>Models</code>, <code>Activity</code>, <code>System</code>); <code>deskdive connect</code> добавляет или удаляет DeskDive в Claude Code, Codex, OpenCode и Cursor, не затрагивая других провайдеров.</li>
-          <li><strong>Демон и шлюз безопасности (<code>src/daemon/</code>, <code>src/control/</code>)</strong>: единственная блокировка записи <code>DesktopClaim</code> (<code>runtime.lock</code>) поверх сокета Unix с правами <code>0700</code> (с переходом на <code>$XDG_RUNTIME_DIR</code> или <code>/tmp/deskdive-&lt;uid&gt;-&lt;hash&gt;</code> при превышении <code>SUN_LEN</code> в <code>$HOME</code>) либо именованного канала Windows, ограниченного текущим SID. Пауза при физическом перехвате, экстренная остановка, режимы <code>standard</code> / <code>confirm_all</code> / <code>dry_run</code> и защитная задержка <code>Calm</code> 300 ms перед кликом вынесены за пределы модели и MCP. Локальные ACP-каналы (<code>qwen</code>, <code>gemini</code>, <code>claude-agent-acp</code>, <code>codex-acp</code>, <code>qodercli</code>) также отправляют запросы подтверждения на нативную карточку.</li>
+          <li><strong>Демон и шлюз безопасности (<code>src/daemon/</code>, <code>src/control/</code>)</strong>: единственная блокировка записи <code>DesktopClaim</code> (<code>runtime.lock</code>) поверх сокета Unix с правами <code>0600</code> в каталоге <code>0700</code> (с переходом на <code>$XDG_RUNTIME_DIR</code> или <code>/tmp/deskdive-&lt;uid&gt;-&lt;hash&gt;</code> при превышении <code>SUN_LEN</code> в <code>$HOME</code>) либо именованного канала Windows, ограниченного текущим SID. Пауза при физическом перехвате, экстренная остановка, режимы <code>standard</code> / <code>confirm_all</code> / <code>dry_run</code> и защитная задержка <code>Calm</code> 300 ms перед кликом вынесены за пределы модели и MCP. Локальные ACP-каналы (<code>qwen</code>, <code>gemini</code>, <code>claude-agent-acp</code>, <code>codex-acp</code>, <code>qodercli</code>) также отправляют запросы подтверждения на нативную карточку.</li>
           <li><strong>Пятиролевой роутер инференса (<code>src/models/</code>, <code>src/config/</code>)</strong>: <code>Catalog</code> разрешает конфиги <code>version = 1</code> в маршруты <code>Speech</code>, <code>Brain</code>, <code>Decide</code>, <code>Motor</code> и <code>Verify</code> с ограниченными HTTP- и WebSocket-обменами. Обязательна только роль <code>Brain</code>; значения по умолчанию <code>motor = "direct"</code> и <code>verify = "os"</code> не требуют CUDA. Для универсальных типов провайдеров требуется явное поле <code>model</code>.</li>
           <li><strong>Четыре бэкенда ОС (<code>src/desktop/</code>)</strong>: X11, Wayland, macOS и Windows реализуют один общий контракт и явно сообщают о неподдерживаемых возможностях.</li>
         </ul>
@@ -208,7 +208,7 @@
 
         <h2>Обновление с v0.3</h2>
         <ul>
-          <li>Существующие конфиги <code>v0.3</code> (<code>[profiles.*]</code>) загружаются автоматически. Проверить или применить миграцию на <code>version = 1</code> можно командами <code>deskdive config migrate</code> и <code>deskdive config migrate --apply</code> (с предварительным бэкапом).</li>
+          <li>Существующие конфиги <code>v0.3</code> (<code>[profiles.*]</code>) загружаются автоматически. Проверить или применить миграцию на <code>version = 1</code> можно командами <code>deskdive config migrate --preview</code> и <code>deskdive config migrate --apply</code> (с предварительным бэкапом).</li>
           <li><code>deskdive run</code>, <code>deskdive mcp</code> (все 6 инструментов) и <code>deskdive doctor</code> остаются совместимыми. Новые интерфейсы опциональны.</li>
           <li>Указывайте поле <code>model</code> явно для <code>openai-compat</code>, <code>openai-responses</code>, <code>anthropic</code>, <code>gemini-http</code>, <code>ollama</code>, <code>openai-transcribe</code> и <code>cerebras</code>. Значения по умолчанию для однопротокольных бэкендов: <code>deepseek-chat</code>, <code>gemini-4-live</code> и <code>qwen3.8-omni-flash-realtime</code>.</li>
         </ul>

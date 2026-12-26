@@ -204,7 +204,26 @@ def test_disable_thinking_for_compatible_templates():
     class Current:
         def apply_chat_template(self, conversation, **kwargs):
             assert kwargs["enable_thinking"] is False
+            assert kwargs["thinking"] is False
             assert kwargs["return_dict"] and kwargs["tokenize"] and kwargs["add_generation_prompt"]
+            return conversation
+
+    class EnableThinkingOnly:
+        def apply_chat_template(
+            self, conversation, *, enable_thinking=True, return_dict, tokenize,
+            add_generation_prompt, return_tensors,
+        ):
+            assert enable_thinking is False
+            assert return_dict and tokenize and add_generation_prompt and return_tensors == "pt"
+            return conversation
+
+    class ThinkingOnly:
+        def apply_chat_template(
+            self, conversation, *, thinking=True, return_dict, tokenize,
+            add_generation_prompt, return_tensors,
+        ):
+            assert thinking is False
+            assert return_dict and tokenize and add_generation_prompt and return_tensors == "pt"
             return conversation
 
     class Older:
@@ -212,8 +231,20 @@ def test_disable_thinking_for_compatible_templates():
             assert return_dict and tokenize and add_generation_prompt and return_tensors == "pt"
             return conversation
 
-    for processor in [Current(), Older()]:
+    for processor in [Current(), EnableThinkingOnly(), ThinkingOnly(), Older()]:
         assert chat_inputs(processor, ["unchanged"]) == ["unchanged"]
+
+
+def test_disable_thinking_closes_holo2_think_block():
+    class Holo2Processor:
+        def apply_chat_template(self, conversation, **kwargs):
+            prompt = "<|im_start|>assistant\n<think>\n"
+            if kwargs.get("thinking") is False:
+                prompt += "\n</think>\n\n"
+            return prompt
+
+    rendered = chat_inputs(Holo2Processor(), [{"role": "user", "content": "Locate Close"}])
+    assert rendered.endswith("<think>\n\n</think>\n\n")
 
 
 def test_parse_args_device_defaults_and_validation():

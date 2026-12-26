@@ -125,7 +125,7 @@
       <text x="532" y="40" class="cs">Pill / Tray</text>
     </g>
 
-    <text x="440" y="114" text-anchor="middle" class="arr">local IPC v2 (0700 Unix socket with SUN_LEN fallback / SID-locked Named Pipe)</text>
+    <text x="440" y="114" text-anchor="middle" class="arr">local IPC v2 (0600 Unix socket in 0700 dir with SUN_LEN fallback / SID-locked Named Pipe)</text>
 
     <rect x="24" y="124" width="832" height="82" rx="12" fill="#FFFFFF" stroke="#D94E28" stroke-width="2"/>
     <text x="44" y="152" class="num">LAYER 02 · CORE</text>
@@ -198,14 +198,14 @@
 </figure>
         <ul>
           <li><strong>Entradas</strong>: <code>deskdive ui</code> (asistente de 3 pasos y 4 vistas), 18 comandos CLI con <code>--json</code>, <code>deskdive connect</code> (Claude Code, Codex, OpenCode, Cursor), enlaces ACP locales y HUD/bandeja comparten el mismo IPC.</li>
-          <li><strong>Demonio y compuerta de seguridad</strong>: Escritor único (<code>runtime.lock</code>), socket Unix <code>0700</code> (respaldo ante <code>SUN_LEN</code>) o Named Pipe limitado al SID actual. Pausa física, modos de ejecución y guardia <code>Calm</code> de 300 ms quedan fuera del modelo y de MCP.</li>
+          <li><strong>Demonio y compuerta de seguridad</strong>: Escritor único (<code>runtime.lock</code>), socket Unix <code>0600</code> en directorio <code>0700</code> (respaldo ante <code>SUN_LEN</code>) o Named Pipe limitado al SID actual. Pausa física, modos de ejecución y guardia <code>Calm</code> de 300 ms quedan fuera del modelo y de MCP.</li>
           <li><strong>Enrutador de 5 roles</strong>: Resuelve <code>Speech</code>, <code>Brain</code>, <code>Decide</code>, <code>Motor</code> y <code>Verify</code> desde <code>version = 1</code>. Solo <code>Brain</code> es obligatorio; <code>direct</code> y <code>os</code> no requieren CUDA.</li>
           <li><strong>4 backends de SO</strong>: X11, Wayland, macOS y Windows comparten contrato y devuelven error cuando una propiedad de seguridad no está soportada.</li>
         </ul>
 
         <h2>Actualización desde v0.3</h2>
         <ul>
-          <li>Las configuraciones <code>v0.3</code> (<code>[profiles.*]</code>) cargan automáticamente. Usa <code>deskdive config migrate</code> para ver el diff y <code>--apply</code> para convertir con respaldo.</li>
+          <li>Las configuraciones <code>v0.3</code> (<code>[profiles.*]</code>) cargan automáticamente. Usa <code>deskdive config migrate --preview</code> para ver el diff y <code>--apply</code> para convertir con respaldo.</li>
           <li><code>deskdive run</code>, <code>deskdive mcp</code> (6 herramientas) y <code>deskdive doctor</code> siguen siendo compatibles; lo nuevo es opcional.</li>
           <li>Especifica <code>model</code> en <code>openai-compat</code>, <code>openai-responses</code>, <code>anthropic</code>, <code>gemini-http</code>, <code>ollama</code>, <code>openai-transcribe</code> y <code>cerebras</code>.</li>
         </ul>

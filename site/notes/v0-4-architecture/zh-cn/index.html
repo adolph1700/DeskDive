@@ -125,7 +125,7 @@
       <text x="532" y="40" class="cs">Pill / Tray</text>
     </g>
 
-    <text x="440" y="114" text-anchor="middle" class="arr">local IPC v2 (0700 Unix socket with SUN_LEN fallback / SID-locked Named Pipe)</text>
+    <text x="440" y="114" text-anchor="middle" class="arr">local IPC v2 (0600 Unix socket in 0700 dir with SUN_LEN fallback / SID-locked Named Pipe)</text>
 
     <rect x="24" y="124" width="832" height="82" rx="12" fill="#FFFFFF" stroke="#D94E28" stroke-width="2"/>
     <text x="44" y="152" class="num">LAYER 02 · CORE</text>
@@ -198,7 +198,7 @@
 </figure>
         <ul>
           <li><strong>入口层（<code>src/cli/</code>、<code>src/tui/</code>、<code>src/mcp.rs</code>、<code>src/connect/</code>、<code>src/overlay/</code>、<code>src/tray/</code>）</strong>：各入口共用同一条后台 IPC 和控制接口。<code>deskdive ui</code> 提供首次三步配置向导与四个视图（实时、模型、记录、系统）；<code>deskdive connect</code> 用于在 Claude Code、Codex、OpenCode、Cursor 中注册或移除 DeskDive，不修改其他提供商配置。</li>
-          <li><strong>常驻服务与安全门控（<code>src/daemon/</code>、<code>src/control/</code>）</strong>：通过 <code>runtime.lock</code> 保证单写访问，使用 <code>0700</code> Unix socket（路径超长超过 <code>SUN_LEN</code> 时回退到 <code>$XDG_RUNTIME_DIR</code> 或 <code>/tmp/deskdive-&lt;uid&gt;-&lt;hash&gt;</code>）或仅限当前 SID 的 Windows 命名管道。物理键鼠暂停、急停、<code>standard</code> / <code>confirm_all</code> / <code>dry_run</code> 模式以及 <code>Calm</code> 300 ms 预点击护栏均独立于模型与 MCP 之外。本机 ACP 上行（<code>qwen</code>、<code>gemini</code>、<code>claude-agent-acp</code>、<code>codex-acp</code>、<code>qodercli</code>）的权限请求也走原生确认卡片。</li>
+          <li><strong>常驻服务与安全门控（<code>src/daemon/</code>、<code>src/control/</code>）</strong>：通过 <code>runtime.lock</code> 保证单写访问，使用 <code>0700</code> 目录下的 <code>0600</code> Unix socket（路径超长超过 <code>SUN_LEN</code> 时回退到 <code>$XDG_RUNTIME_DIR</code> 或 <code>/tmp/deskdive-&lt;uid&gt;-&lt;hash&gt;</code>）或仅限当前 SID 的 Windows 命名管道。物理键鼠暂停、急停、<code>standard</code> / <code>confirm_all</code> / <code>dry_run</code> 模式以及 <code>Calm</code> 300 ms 预点击护栏均独立于模型与 MCP 之外。本机 ACP 上行（<code>qwen</code>、<code>gemini</code>、<code>claude-agent-acp</code>、<code>codex-acp</code>、<code>qodercli</code>）的权限请求也走原生确认卡片。</li>
           <li><strong>五角色推理路由（<code>src/models/</code>、<code>src/config/</code>）</strong>：<code>Catalog</code> 将 <code>version = 1</code> 配置解析为 <code>Speech</code>、<code>Brain</code>、<code>Decide</code>、<code>Motor</code>、<code>Verify</code> 五个角色，覆盖短连接 HTTP 和实时 WebSocket。仅 <code>Brain</code> 必填，默认 <code>motor = "direct"</code> 和 <code>verify = "os"</code> 不依赖 CUDA。通用接口未填写 <code>model</code> 时直接报配置错误，不再使用旧默认模型名。</li>
           <li><strong>四平台后端（<code>src/desktop/</code>）</strong>：X11、Wayland、macOS 和 Windows 实现同一组接口；后端不支持某项安全能力时直接返回错误状态。</li>
         </ul>
@@ -208,7 +208,7 @@
 
         <h2>从 v0.3 升级</h2>
         <ul>
-          <li>旧版 <code>v0.3</code> 配置（<code>[profiles.*]</code>）仍可自动读取。迁移到 <code>version = 1</code> 时，先执行 <code>deskdive config migrate</code> 预览差异，再执行 <code>deskdive config migrate --apply</code>（会先生成私有备份）。</li>
+          <li>旧版 <code>v0.3</code> 配置（<code>[profiles.*]</code>）仍可自动读取。迁移到 <code>version = 1</code> 时，先执行 <code>deskdive config migrate --preview</code> 预览差异，再执行 <code>deskdive config migrate --apply</code>（会先生成私有备份）。</li>
           <li><code>deskdive run</code>、<code>deskdive mcp</code>（全部 6 个工具）和 <code>deskdive doctor</code> 保持兼容，新增功能均为按需使用。</li>
           <li><code>openai-compat</code>、<code>openai-responses</code>、<code>anthropic</code>、<code>gemini-http</code>、<code>ollama</code>、<code>openai-transcribe</code> 和 <code>cerebras</code> 需显式配置 <code>model</code>。单协议默认模型已统一为 <code>deepseek-chat</code>、<code>gemini-4-live</code> 和 <code>qwen3.8-omni-flash-realtime</code>。</li>
         </ul>

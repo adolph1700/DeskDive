@@ -3,24 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DeskDive | v0.5.0 Architektur, Logging und Speichersicherheit</title>
-  <meta name="description" content="DeskDive v0.5.0 (Deutsch): bounded operational logging, native Win32 DACL storage, zeroize credential buffers, Copilot CLI connect, and verified binary sizes.">
+  <title>DeskDive | v0.5.0 Architektur, Agent Shell und geschützte Workflows</title>
+  <meta name="description" content="DeskDive v0.5.0 (Deutsch): entferntes uplink, 14+1 agent_shell-Presets, workflow_v1, begrenztes Logging, Win32-DACL-Speicher und Beat-1-Veröffentlichung mit SHA256SUMS.">
   <link rel="canonical" href="https://deskdive.dev/notes/v0-5-architecture/de/">
   <link rel="icon" type="image/png" href="../../../assets/favicon.png">
   <link rel="alternate" type="text/plain" href="https://deskdive.dev/llms.txt" title="DeskDive LLM Context">
   <link rel="alternate" type="text/plain" href="https://deskdive.dev/llms-full.txt" title="DeskDive Full LLM Context">
   <link rel="stylesheet" href="../../../assets/fonts/fonts.css">
   <link rel="stylesheet" href="../../../styles.css">
-  <meta property="og:title" content="DeskDive | v0.5.0 Architektur, Logging und Speichersicherheit">
-  <meta property="og:description" content="DeskDive v0.5.0 (Deutsch): bounded operational logging, native Win32 DACL storage, zeroize credential buffers, Copilot CLI connect, and verified binary sizes.">
+  <meta property="og:title" content="DeskDive | v0.5.0 Architektur, Agent Shell und geschützte Workflows">
+  <meta property="og:description" content="DeskDive v0.5.0 (Deutsch): entferntes uplink, 14+1 agent_shell-Presets, workflow_v1, begrenztes Logging, Win32-DACL-Speicher und Beat-1-Veröffentlichung mit SHA256SUMS.">
   <meta property="og:type" content="article">
   <meta property="og:url" content="https://deskdive.dev/notes/v0-5-architecture/de/">
   <meta property="og:image" content="https://deskdive.dev/assets/og.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="DeskDive | v0.5.0 Architektur, Logging und Speichersicherheit">
-  <meta name="twitter:description" content="DeskDive v0.5.0 (Deutsch): bounded operational logging, native Win32 DACL storage, zeroize credential buffers, Copilot CLI connect, and verified binary sizes.">
+  <meta name="twitter:title" content="DeskDive | v0.5.0 Architektur, Agent Shell und geschützte Workflows">
+  <meta name="twitter:description" content="DeskDive v0.5.0 (Deutsch): entferntes uplink, 14+1 agent_shell-Presets, workflow_v1, begrenztes Logging, Win32-DACL-Speicher und Beat-1-Veröffentlichung mit SHA256SUMS.">
   <meta name="twitter:image" content="https://deskdive.dev/assets/og.png">
   <link rel="alternate" hreflang="en" href="https://deskdive.dev/notes/v0-5-architecture/">
   <link rel="alternate" hreflang="zh-CN" href="https://deskdive.dev/notes/v0-5-architecture/zh-cn/">
@@ -37,10 +37,10 @@
   "@graph": [
     {
       "@type": "Article",
-      "headline": "v0.5.0 Architektur, Logging und Speichersicherheit",
-      "description": "What shipped to main in DeskDive v0.5.0 and how signing and release gating proceed.",
-      "datePublished": "2026-12-23",
-      "dateModified": "2026-12-23",
+      "headline": "v0.5.0 Architektur, Agent Shell und geschützte Workflows",
+      "description": "DeskDive v0.5.0 (Deutsch): entferntes uplink, 14+1 agent_shell-Presets, workflow_v1, begrenztes Logging, Win32-DACL-Speicher und Beat-1-Veröffentlichung mit SHA256SUMS.",
+      "datePublished": "2026-12-26",
+      "dateModified": "2026-12-26",
       "mainEntityOfPage": "https://deskdive.dev/notes/v0-5-architecture/de/",
       "image": "https://deskdive.dev/assets/og.png",
       "author": {
@@ -50,7 +50,10 @@
       "publisher": {
         "@type": "Organization",
         "name": "DeskDive",
-        "url": "https://deskdive.dev/"
+        "url": "https://deskdive.dev/",
+        "sameAs": [
+          "https://github.com/lymvista/DeskDive"
+        ]
       }
     },
     {
@@ -65,7 +68,7 @@
         {
           "@type": "ListItem",
           "position": 2,
-          "name": "v0.5.0 Architektur, Logging und Speichersicherheit",
+          "name": "v0.5.0 Architektur, Agent Shell und geschützte Workflows",
           "item": "https://deskdive.dev/notes/v0-5-architecture/de/"
         }
       ]
@@ -88,12 +91,16 @@
     </div>
   </header>
 
+  <div role="note" style="background:rgba(217,78,40,.08);border-bottom:1px solid rgba(217,78,40,.22);padding:7px 16px;font-size:13px;line-height:1.45;text-align:center">
+    <div class="wrap">Offizielle Website: <a href="https://deskdive.dev/">deskdive.dev</a> · <a href="https://github.com/lymvista/DeskDive/releases">github.com/lymvista/DeskDive/releases</a> · <a href="https://deskdive.dev/verify-downloads/">SHA256SUMS prüfen</a></div>
+  </div>
+
   <main>
     <section class="page-hero">
       <div class="wrap">
         <div class="breadcrumb"><a href="../../../">DeskDive</a> / <a href="../../../notes/">Notes</a> / v0.5.0</div>
-        <h1 class="page-title">v0.5.0 Architektur, Logging und Speichersicherheit</h1>
-        <p class="page-lead">23. Dezember 2026. Der Stand <code>v0.5.0</code> liegt auf <code>main</code> mit grünen CI-Läufen für Linux, macOS und Windows. Das getaggte Release wartet auf das SignPath-Foundation-Zertifikat für Windows.</p>
+        <h1 class="page-title">v0.5.0 Architektur, Agent Shell und geschützte Workflows</h1>
+        <p class="page-lead">25. Dezember 2026. <code>v0.5.0</code> bringt Foreground-<code>agent_shell</code>-Presets, geschützte Workflows, begrenztes Logging und Härtung für vier Umgebungen. In Beat 1 erscheinen Windows-Builds über GitHub Actions mit <code>SHA256SUMS</code>.</p>
         <nav class="lang-strip" aria-label="Note language">
           <a href="../../../notes/v0-5-architecture/">English</a>
           <a href="../../../notes/v0-5-architecture/zh-cn/">简体中文</a>
@@ -109,16 +116,16 @@
     <section class="article-body">
       <div class="wrap">
         <div class="article-section">
-          <h2>Wichtige Änderungen in v0.5.0</h2>
+          <h2>Änderungen in v0.5.0</h2>
           <ul>
-            <li><strong>Begrenztes Betriebs-Logging (<code>src/logging/</code>):</strong> 256-Slot-Queue, <code>2 MiB x 2</code> Rotation, <code>max_file_bytes = 0</code> ohne Dateien, Ausgangs-Redaktion und 28 Tests.</li>
-            <li><strong>Nativer Privatspeicher (<code>src/private_fs/</code>):</strong> Geschützte Win32-DACLs ohne <code>powershell.exe</code>, Unix <code>0700</code>/<code>0600</code>, Ablehnung von Symlinks und Reparse-Points.</li>
-            <li><strong>Speicherlöschung (<code>zeroize 1.9.2</code>):</strong> Löscht ausgewählte Zugangsdaten-Puffer beim Drop mit offen dokumentierten Systemgrenzen.</li>
-            <li><strong>Coding-Agent-Support:</strong> GitHub Copilot CLI (<code>deskdive connect github-copilot</code>) ergänzt Claude Code, Codex, OpenCode, Cursor und Antigravity.</li>
-            <li><strong>Binärgröße:</strong> Alle sechs geprüften Builds liegen bei <code>13.486-17.041 MiB</code> unter der <code>21 MiB</code>-Grenze.</li>
+            <li><strong>Foreground-Agent (<code>agent_shell</code>):</strong> 14 benannte Presets plus <code>custom</code>; das alte <code>uplink</code> wurde entfernt (<code>cline</code> erfordert <code>desktop = "off"</code>).</li>
+            <li><strong>Geschützte Workflows (<code>workflow_v1</code>):</strong> Bis zu 12 Schritte, 3 Checkpoints und 4 Bilder mit Prüfung pro Schritt.</li>
+            <li><strong>Logging &amp; Speicher:</strong> 256-Slot-Queue, 30-Test-Canary-Suite, Win32-DACLs, Unix <code>0700</code>/<code>0600</code> und X11 <code>run/x11-N/</code>.</li>
+            <li><strong>Coding-Agent-Hosts:</strong> 6 Hosts inklusive GitHub Copilot CLI.</li>
+            <li><strong>Größe:</strong> 6 <code>acc5e6b</code>-Builds zwischen <code>14.342-18.057 MiB</code> (<code>&lt;= 21 MiB</code>, <code>392</code> Pakete).</li>
           </ul>
           <div class="cta-strip">
-            <a class="btn btn-primary" href="../../../what-leaves-your-computer/">Sicherheitsleitfaden lesen</a>
+            <a class="btn btn-primary" href="../../../what-leaves-your-computer/">Sicherheit &amp; Datenschutz</a>
             <a class="btn btn-secondary" href="../../../inside-deskdive/">Benchmarks ansehen</a>
           </div>
         </div>
@@ -136,6 +143,8 @@
           <a href="../../../inside-deskdive/">Inside DeskDive</a>
           <a href="../../../linux/">Linux</a>
           <a href="../../../windows/">Windows</a>
+          <a href="../../../macos/">macOS</a>
+          <a href="../../../verify-downloads/">Verify Downloads</a>
           <a href="../../../media-kit/">Media Kit</a>
           <a href="../../../llms.txt">llms.txt</a>
           <a href="../../../llms-full.txt">llms-full.txt</a>
@@ -145,6 +154,7 @@
         </div>
         <span>MIT OR Apache-2.0 · 2026</span>
       </div>
+      <p style="margin:0;font-size:12px;color:var(--muted,inherit);opacity:.88">Offizielle Website: <a href="https://deskdive.dev/">deskdive.dev</a> · <a href="https://github.com/lymvista/DeskDive">github.com/lymvista/DeskDive</a></p>
       <div class="footer-langs" aria-label="Languages">
         <a href="../../../">English</a>
         <a href="../../../zh/">简体中文</a>

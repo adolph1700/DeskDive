@@ -11,6 +11,9 @@ Short-lived IPC requests do not define client identity. External hosts register 
 | Variant | Purpose |
 | --- | --- |
 | `register_client` / `retire_client` | Allocate or retire a `ClientId` scope. |
+| `capabilities` | Query live runtime and backend capabilities without opening a turn. |
+| `bind_shell` | Bind a foreground agent shell session to the active `Owner` runtime. |
+| `legacy_submit` | Submit a legacy compatible prompt request through the Owner admission path. |
 | `begin_turn` / `take_command` / `finish` | Coordinate `ExternalTurn` lifecycle (`Working`, `Executing`, `Reviewing(ReviewId)`, `Finished`, `Cancelled`). Grants and approvals always stay with `Owner`. |
 | `observe` | Capture image + `ObservationViewport` (`include_image` defaults to `true`). Setting `include_image: false` requests a semantic-only `SemanticSnapshot` where supported and **rejects** `monitor_id`, `roi`, `max_size`, and `since_observation_id`. |
 | `crop` | Request a region crop from an existing `ObservationRef` (retains original raster before delivery scaling). |
@@ -22,7 +25,7 @@ Short-lived IPC requests do not define client identity. External hosts register 
 | `companion` | Send sequenced `CompanionSignal` hints (never grants approval). |
 | `read_session_events` | Read Schema `1` `SessionEvent` records after cursor `after`. |
 
-`ExternalReply` returns `workflow` (a submission receipt plus ordered checkpoint images), `registered`, `image` (`ObserveResult` + `ObservationViewport`), `semantic` (`SemanticSnapshot`), `result` (`RequestState`), `status` (`SecondaryStatus`), or `events` (`Vec<SessionEvent>`).
+`ExternalReply` returns `workflow` (a submission receipt plus ordered checkpoint images), `registered`, `acknowledged`, `image` (`ObserveResult` + `ObservationViewport`), `semantic` (`SemanticSnapshot`), `result` (`RequestState`), `status` (`SecondaryStatus`), or `events` (`Vec<SessionEvent>`).
 
 ## 2. `HostCapabilities`, `SurfaceCapabilities`, and `action_admission`
 
@@ -60,7 +63,7 @@ An Unattended pause disarms to Standard. A protected-entry handoff must first re
 
 ## 3. Canonical mutation idempotency
 
-Mutations (`BeginTurn`, `TakeCommand`, `Annotate`, `Act`, `Release`, `Finish`) compare exact normalized `CanonicalMutation` payloads within `(instance, session, client, turn)`. Replaying an identical `RequestId` returns the existing `RequestState` without double-dispatch; reusing a `RequestId` with a different payload returns `idempotency_conflict`.
+Mutations (`BeginTurn`, `TakeCommand`, `LegacySubmit`, `Annotate`, `Act`, `Release`, `Finish`) compare exact normalized `CanonicalMutation` payloads within `(instance, session, client, turn)`. Replaying an identical `RequestId` returns the existing `RequestState` without double-dispatch; reusing a `RequestId` with a different payload returns `idempotency_conflict`.
 
 ### Guarded desktop workflows
 

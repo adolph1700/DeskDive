@@ -100,6 +100,7 @@ thread_local! {
 pub struct Win32Desktop {
     core: Arc<DesktopCore>,
     captures: Arc<capture::Captures>,
+    worker: Arc<OnceLock<io::Result<FrameWorker>>>,
     capabilities: Capabilities,
     keys: Arc<Mutex<input::Keys>>,
     editor: Arc<Mutex<Option<(StepRef, Editor)>>>,
@@ -118,6 +119,7 @@ impl Win32Desktop {
         let desktop = Self {
             core: Arc::default(),
             captures: Arc::default(),
+            worker: Arc::default(),
             capabilities: Capabilities {
                 capture: true,
                 capture_exclusion: probe_exclusion(),
@@ -436,7 +438,85 @@ impl Coverage {
     }
 }
 
+// Desktop clones share one WinRT/D3D worker. Keep the visibility hook and
+// retirement guard until it releases the one-shot pool and clean-capture lock.
+struct FrameRequest {
+    bounds: Rect,
+    output: (u32, u32),
+    epoch: u64,
+    reply: std::sync::mpsc::SyncSender<Result<RgbaImage, DesktopError>>,
+}
+
+struct FrameWorker {
+    sender: Option<std::sync::mpsc::SyncSender<FrameRequest>>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+impl FrameWorker {
+    fn new(captures: Arc<capture::Captures>) -> io::Result<Self> {
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<FrameRequest>(0);
+        let join = std::thread::Builder::new()
+            .name("deskdive-wgc".into())
+            .spawn(move || {
+                let mut cache = wgc::Observations::default();
+                while let Ok(request) = receiver.recv() {
+                    let read = captures.begin();
+                    let result = if read.epoch() != request.epoch {
+                        Err(DesktopError::Cancelled)
+                    } else {
+                        let result = clean_frame(&mut cache, request.bounds, request.output, &read);
+                        cache.flush();
+                        result
+                    };
+                    drop(read);
+                    let _ = request.reply.send(result);
+                }
+            })?;
+        Ok(Self {
+            sender: Some(sender),
+            join: Some(join),
+        })
+    }
+}
+impl Drop for FrameWorker {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Win32Desktop {
+    fn read_frame(
+        &self,
+        bounds: Rect,
+        output: (u32, u32),
+        read: &capture::Read<'_>,
+    ) -> Result<RgbaImage, DesktopError> {
+        let worker = self
+            .worker
+            .get_or_init(|| FrameWorker::new(Arc::clone(&self.captures)))
+            .as_ref()
+            .map_err(|e| DesktopError::Unavailable(e.to_string()))?;
+        let (reply, receiver) = std::sync::mpsc::sync_channel(1);
+        let stopped = || DesktopError::Unavailable("Windows capture worker stopped".into());
+        worker
+            .sender
+            .as_ref()
+            .ok_or_else(stopped)?
+            .send(FrameRequest {
+                bounds,
+                output,
+                epoch: read.epoch(),
+                reply,
+            })
+            .map_err(|_| stopped())?;
+        receiver.recv().map_err(|_| stopped())?
+    }
+}
+
 fn clean_frame(
+    cache: &mut wgc::Observations,
     bounds: Rect,
     output: (u32, u32),
     read: &capture::Read<'_>,
@@ -451,7 +531,8 @@ fn clean_frame(
         wgc::Error::Retired => DesktopError::Cancelled,
         _ => DesktopError::Unavailable(e.to_string()),
     };
-    let source = wgc::prepare(bounds).map_err(unavailable)?;
+    cache.topology(revision);
+    let source = cache.prepare(bounds).map_err(unavailable)?;
     let wgc_display = if source.is_some() {
         monitors
             .iter()
@@ -470,10 +551,16 @@ fn clean_frame(
     let frame = match source {
         Some(capture) => capture
             .observe(&guard, output, Some(read))
+            .inspect_err(|e| cache.failed(e))
             .map_err(unavailable)?,
         None => Dib::capture(bounds).map_err(backend)?,
     };
     coverage.check()?;
+    if enumerate_topology()?.1 != revision {
+        return Err(DesktopError::Unavailable(
+            "Display changed during capture".into(),
+        ));
+    }
     Ok(frame)
 }
 
@@ -513,12 +600,12 @@ impl Driver for Win32Desktop {
         let result = if let Some(hook) = hook {
             let result = hook(true)
                 .map_err(DesktopError::Unavailable)
-                .and_then(|()| clean_frame(bounds, output, &read));
+                .and_then(|()| self.read_frame(bounds, output, &read));
             // The interprocess guard must be released before the HUD remaps.
             hook(false).map_err(DesktopError::Unavailable)?;
             result
         } else {
-            clean_frame(bounds, output, &read)
+            self.read_frame(bounds, output, &read)
         };
         let frame = result?;
         let frame = if frame.dimensions() == output {
@@ -782,4 +869,37 @@ impl Driver for Win32Desktop {
     async fn focus_window_by_id(&self, id: &str) -> Result<bool, DesktopError> {
         focus::focus_window_by_id(id).await
     }
+}
+
+#[cfg(test)]
+#[test]
+fn capture_worker_rejects_requests_retired_before_dispatch() {
+    let captures = Arc::new(capture::Captures::default());
+    let worker = FrameWorker::new(Arc::clone(&captures)).unwrap();
+    let stale = captures.begin();
+    captures.retire();
+    let (reply, rx) = std::sync::mpsc::sync_channel(1);
+    worker
+        .sender
+        .as_ref()
+        .unwrap()
+        .send(FrameRequest {
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            output: (1, 1),
+            epoch: stale.epoch(),
+            reply,
+        })
+        .unwrap();
+    assert!(matches!(
+        rx.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(Err(DesktopError::Cancelled))
+    ));
+    drop(stale);
+    drop(worker);
+    assert!(captures.idle());
 }

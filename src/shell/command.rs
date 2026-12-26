@@ -4,7 +4,7 @@ use super::{McpBinding, ShellError, ShellFailure::*, ShellRun, SpawnSpec};
 use crate::{
     config::ShellProfile,
     connect::{
-        HostKind,
+        CODEX_ENV_VARS, HostKind,
         descriptor::{
             SHELL_DESCRIPTORS, ShellDescriptor, ShellKind, codex_registration, host_descriptor,
         },
@@ -70,9 +70,16 @@ impl McpBinding {
                 .collect::<Array>()
                 .into(),
         );
+        // The callback derives its endpoint from the display variables. Without
+        // them it refuses the endpoint of a display-scoped Owner.
         table.insert(
             "env_vars",
-            BINDING_KEYS.into_iter().collect::<Array>().into(),
+            BINDING_KEYS
+                .iter()
+                .chain(CODEX_ENV_VARS)
+                .copied()
+                .collect::<Array>()
+                .into(),
         );
         table.insert("required", true.into());
         table.insert("startup_readiness", "connection".into());
@@ -122,6 +129,8 @@ fn environment(descriptor: &ShellDescriptor) -> Vec<(OsString, OsString)> {
         "DISPLAY",
         "WAYLAND_DISPLAY",
         "XAUTHORITY",
+        #[cfg(target_os = "linux")]
+        "XDG_SESSION_TYPE",
     ];
     #[cfg(windows)]
     const SYSTEM: &[&str] = &[
@@ -380,6 +389,14 @@ pub(super) fn prepare(
         check_handle(&handle.0)?;
     }
     let mut env = environment(d);
+    // The callback needs the Owner's session to derive the same endpoint.
+    // Without a binding no DESKDIVE_* variable may reach the agent.
+    if cfg!(target_os = "linux")
+        && run.mcp.is_some()
+        && let Some(session) = env::var_os("DESKDIVE_SESSION")
+    {
+        env.push(("DESKDIVE_SESSION".into(), session));
+    }
     let mut args = Vec::new();
     let home = env::home_dir().ok_or(ShellAttachFailed)?;
     let program = if d.kind != ShellKind::Custom {

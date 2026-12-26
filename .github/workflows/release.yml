@@ -136,6 +136,7 @@ jobs:
 
       - name: Upload unsigned Windows binary for SignPath
         id: upload-unsigned
+        if: github.event_name == 'workflow_dispatch' || vars.SIGNPATH_RELEASE_ENABLED == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unsigned-x86_64-pc-windows-msvc
@@ -145,6 +146,7 @@ jobs:
 
       - name: Sign Windows binary with SignPath
         id: signpath
+        if: github.event_name == 'workflow_dispatch' || vars.SIGNPATH_RELEASE_ENABLED == 'true'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -160,6 +162,7 @@ jobs:
             version: "${{ steps.version.outputs.win_version }}"
 
       - name: Verify Authenticode signature
+        if: github.event_name == 'workflow_dispatch' || vars.SIGNPATH_RELEASE_ENABLED == 'true'
         shell: pwsh
         run: |
           if (-not (Test-Path "signed/deskdive.exe")) {
@@ -183,17 +186,32 @@ jobs:
           }
 
       - name: Verify signed binary size (<= 21 MiB)
+        if: github.event_name == 'workflow_dispatch' || vars.SIGNPATH_RELEASE_ENABLED == 'true'
         shell: pwsh
         run: |
           $bytes = (Get-Item "signed/deskdive.exe").Length
           Write-Host "Signed x86_64-pc-windows-msvc binary: $bytes B (limit 22020096 B)"
           if ($bytes -gt 22020096) { exit 1 }
 
-      - name: Package signed Windows archive
+      - name: Package Windows archive
         shell: pwsh
+        env:
+          SIGNPATH_RELEASE_ENABLED: ${{ vars.SIGNPATH_RELEASE_ENABLED }}
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "signed/deskdive.exe" "dist/deskdive.exe"
+          $useSigned = ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') -or ($env:SIGNPATH_RELEASE_ENABLED -eq 'true')
+          if ($useSigned) {
+            if (-not (Test-Path "signed/deskdive.exe")) {
+              throw "Expected signed/deskdive.exe when signing is enabled"
+            }
+            Copy-Item "signed/deskdive.exe" "dist/deskdive.exe"
+          } else {
+            $unsignedPath = "target/x86_64-pc-windows-msvc/release/deskdive.exe"
+            $bytes = (Get-Item $unsignedPath).Length
+            Write-Host "Unsigned x86_64-pc-windows-msvc binary: $bytes B (limit 22020096 B)"
+            if ($bytes -gt 22020096) { exit 1 }
+            Copy-Item $unsignedPath "dist/deskdive.exe"
+          }
           Compress-Archive -Path "dist/deskdive.exe", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "THIRD_PARTY_LICENSES" -DestinationPath "deskdive-x86_64-pc-windows-msvc.zip"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -208,6 +226,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
 
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -220,6 +240,13 @@ jobs:
         run: |
           cd artifacts
           sha256sum deskdive-* > SHA256SUMS
+
+      - name: Generate build provenance attestations
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            artifacts/deskdive-*
+            artifacts/SHA256SUMS
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2

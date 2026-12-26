@@ -1,16 +1,17 @@
-# DeskDive Full Reference (v0.5.0 on main, December 23, 2026)
+# DeskDive Full Reference (v0.5.1 on main, December 25, 2026)
 
 Website: https://deskdive.dev/ (8 languages: en, zh-CN, de, ja, ko, es, pt-BR, ru)
 Repository: https://github.com/lymvista/DeskDive
+Official sources: Official website and downloads are published ONLY at https://deskdive.dev/ and https://github.com/lymvista/DeskDive/releases. Disambiguation: deskdive.org is an unofficial, unaffiliated third-party website (NOT the official DeskDive site).
 License: MIT OR Apache-2.0
-Latest release manifest: https://deskdive.dev/latest.json (currently v0.4.2; v0.5.0 awaits SignPath Foundation Windows certificate issuance)
-Toolchain: Rust 1.89+, edition 2024, 389 packages in Cargo.lock (zero analytics or telemetry SDKs).
+Latest release manifest: https://deskdive.dev/latest.json (active: v0.5.1)
+Toolchain: Rust 1.89+, edition 2024, 392 packages in Cargo.lock (zero analytics or telemetry SDKs).
 
 ## Summary
-DeskDive is a single-binary native Rust desktop control engine for Linux (X11 and Wayland), macOS (Apple Silicon and Intel), and Windows x64. Stripped fat-LTO release builds measure 13.486 MiB (macOS ARM64), 14.410 MiB (Windows x64 gnu), 15.343 MiB (Linux x86_64 no-default-features), 16.350 MiB (Linux default), and 17.041 MiB (Linux wayland), all under a 21 MiB (22,020,096 B) ceiling.
+DeskDive is a single-binary native Rust desktop control engine for Linux (X11 and Wayland), macOS (Apple Silicon and Intel), and Windows x64. Stripped fat-LTO release builds measure 14.342 MiB (macOS ARM64), 15.191 MiB (Windows x64 gnu ref; official archive is MSVC), 16.173 MiB (Linux no-default-features), 17.182 MiB (Linux default), 17.690 MiB (Linux no-default-features + wayland), and 18.057 MiB (Linux wayland), all under a 21 MiB (22,020,096 B) ceiling.
 
 ## Native Rust Daemon vs Electron / Script Shells
-- Binary footprint: 13.5-17.0 MiB stripped native Rust binary vs 150-300+ MiB bundled browser runtimes.
+- Binary footprint: 14.3-18.1 MiB stripped native Rust binary vs 150-300+ MiB bundled browser runtimes.
 - Cold CLI overhead: 1.05 ms wall time / 6.2 MiB peak RSS vs multi-process Chromium startup.
 - Capture and takeover path: direct OS APIs (5.74 ms X11 capture, 5.57-10.63 ms macOS M4 takeover, 2.57 ms Win10 QMP Esc).
 - Local confirmation boundary: OS overlay gate unreachable from any MCP tool or model call.
@@ -52,7 +53,7 @@ Or install directly:
 ## Privacy and Security Boundaries
 Three separate statements:
 1. Automatic reporting: no built-in analytics or crash uploader. Local usage/history JSONL files live under `~/.config/deskdive/telemetry/`.
-2. Operational logs (`src/logging/`): 256-slot nonblocking queue, 2 MiB x 2 rotation, `max_file_bytes = 0` diskless mode, exit redaction, 28-test canary suite. Does not govern arbitrary stderr from remote provider error bodies.
+2. Operational logs (`src/logging/`): 256-slot nonblocking queue, 2 MiB x 2 rotation, `max_file_bytes = 0` diskless mode, exit redaction, 30-test canary suite. Does not govern arbitrary stderr from remote provider error bodies.
 3. Other local storage: `env` (credentials), `memory/<profile>.md`, `recordings/` (opt-in, separate media writers), exported stills, Wayland restore token, and KDE Spectacle temp captures exist separately from operational logs.
 
 Loopback vs LAN: only `127.0.0.1`, `::1`, and `localhost` stay on device. Private LAN hosts receive data outside this computer.
@@ -60,12 +61,13 @@ Wake words require loopback STT and loopback `speech_eot`.
 Memory clearing (`zeroize 1.9.2`): clears selected credential and auth request buffers on drop (11 references in 3 source files); does not guarantee removal from OS env, reallocations, TLS/kernel buffers, swap, or crash dumps.
 Local Confirm: all four native desktop backends advertise `keyboard_confirmation = false`; confirmation requires a physically verified local HUD click.
 
-## Honest Disclosures (December 23, 2026)
-- Windows release signing certificate is currently pending issuance from SignPath Foundation; official builds verify via `SHA256SUMS`.
+## Honest Disclosures (December 26, 2026)
+- Release v0.5.1: Windows x64, Linux x64, and Linux ARM64 were built by GitHub Actions run 51810157336 (9a5fb901); macOS Apple Silicon and Intel were built natively on Apple Silicon from tag v0.5.1 (9a5fb901, MACOSX_DEPLOYMENT_TARGET=11.0, rustc 1.100.1) after hosted macOS CI jobs were cancelled prior to step execution. Official Windows MSVC unpacked binary measures `18.760 MiB` (`19,671,040 B`).
+- Windows builds ship unsigned verified via `SHA256SUMS` while SignPath Foundation certificate issuance completes (`SIGNPATH_RELEASE_ENABLED` gate in `release.yml`).
 - macOS binaries are currently unsigned and not notarized.
 - No paid independent third-party penetration test has been completed yet.
-- All 11 tag-based GitHub Actions across the five workflows are pinned to immutable 40-character commit SHAs (`dtolnay/rust-toolchain@stable` tracks upstream Rust stable patches); `pages.yml` scopes write permissions strictly to the `deploy` job.
+- 30 of 32 GitHub Action references across the five workflows are pinned to immutable 40-character commit SHAs (the two `dtolnay/rust-toolchain@stable` references in `release.yml` track upstream Rust stable patches); `pages.yml` scopes write permissions strictly to the `deploy` job.
 - Wayland native input actuation, trusted Wayland confirmation, physical evdev takeover metrics, and macOS physical USB HID remain open for hardware verification.
 
-## Comparison vs OpenAI Skydive (December 23, 2026)
+## Comparison vs OpenAI Skydive (December 25, 2026)
 OpenAI Skydive is a proprietary feature in macOS and Windows ChatGPT desktop apps (no Linux), OpenAI models only, requiring ChatGPT Pro ($100-$500/mo) or Business Premium ($125/mo) with weekly caps, personal Plus/Pro excluded in EEA/UK/Switzerland, and a 1 hr/week holiday promo for eligible Plus/Business Standard through January 2, 2027. DeskDive is MIT OR Apache-2.0 across Linux, macOS, and Windows with any model, local offline support, and built-in stdio MCP.

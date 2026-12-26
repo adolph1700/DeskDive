@@ -309,6 +309,26 @@ Profile and app IDs use 1 to 48 ASCII letters, digits, underscores or hyphens. B
 
 `desktop = "required"` needs a fresh attachment to the current Owner. `"off"` omits DeskDive desktop access. The agent retains its own local permissions. Replace nonempty legacy `[uplinks]` definitions manually before loading. An empty table is accepted and omitted on save.
 
+Built-in foreground `agent_shell` presets (14 named presets plus `custom`):
+
+| Preset `kind` | Tier | Executable | Transport | Desktop attachment |
+| --- | --- | --- | --- | --- |
+| `claude` | A | `claude` | `ndjson` | Supported (`claude_config`) |
+| `codex` | A | `codex` | `ndjson` | Supported (`codex_override`) |
+| `agy` | A | `agy` | `acp` | Supported (`acp`) |
+| `opencode` | A | `opencode` | `acp` | Supported (`acp`) |
+| `gemini` | A | `gemini` | `acp` | Supported (`acp`) |
+| `dsh` | A | `dsh` | `acp` | Supported (`acp`; no `connect dsh` command, manual stdio MCP also works) |
+| `cursor` | B | `cursor-agent` | `acp` | Supported (`acp`) |
+| `copilot` | B | `copilot` | `acp` | Supported (`acp`) |
+| `qwen` | B | `qwen` | `acp` | Supported (`acp`) |
+| `goose` | B | `goose` | `acp` | Supported (`acp`) |
+| `droid` | B | `droid` | `acp` | Supported (`acp`) |
+| `grok` | B | `grok` | `acp` | Supported (`acp`) |
+| `cline` | B | `cline` | `acp` | **`desktop = "off"` required** (`McpDelivery::None`) |
+| `kiro` | B | `kiro-cli` | `acp` | Supported (`acp`) |
+| `custom` | A | *(configured)* | `acp` / `text` | Supported on `acp`; `desktop = "off"` on `text` |
+
 Aliases match the whole phrase after case, spacing and terminal punctuation normalization, up to 80 characters. The allowed `action` values are `clear`, `scroll_up`, `scroll_down`, `page_up` and `page_down`. URLs must be literal HTTP or HTTPS addresses. Patterns, recursion, command templates and reserved controls such as Stop are rejected.
 
 Only CLI, TUI, local text and positively addressed final speech can trigger aliases. An unavailable or denied match ends locally. The expanded operation still needs normal policy and review. Use exact desktop entry IDs on Linux, executable names on Windows and bundle IDs on macOS. Focusing requires one matching window.
@@ -389,6 +409,7 @@ The [options reference](#options-reference) covers execution mode, review and ho
 - `pacing` defaults to `"standard"` for human-readable motion. `"fast"` minimizes the pre-click pause. `"calm"` adds a 300 ms guard before clicking. Moving the pointer past the threshold (3 px observed on 2x macOS) cancels the click.
 - `interrupt_on_external_input` defaults to `false`. When enabled, external injected input may pause or trigger double-Escape. It cannot approve requests, send F8 cues or restore monitor health.
 - `wayland_monitor` defaults to `false`. It enables read-only evdev monitoring for physical interruption tracking on Linux Wayland.
+- `wayland_input` defaults to `false`. Opt-in gate for Wayland RemoteDesktop portal input experiments; remains hardware-gated without verified Hold release and confirmation origin on the target compositor.
 - `wayland_restore_token` defaults to `false`. It permits storing only the ScreenCast selection token privately so repeated Wayland captures can reuse the chosen screen. It grants no input or approval rights.
 
 ### Voice capture timing and wake words
@@ -513,7 +534,7 @@ Existing `v0.3` configs (`[profiles.*]` + string `[routing]`) continue to load a
 
 ```sh
 # Preview the exact unified diff without modifying anything
-deskdive config migrate
+deskdive config migrate --preview
 
 # Apply the migration after saving a private backup
 deskdive config migrate --apply

@@ -62,13 +62,13 @@ Verified offline in container sessions invoked explicitly with `--session waylan
 | **KDE Plasma (KWin 5.27.11)** | `org.kde.KWin.ScreenShot2` (`spectacle` fallback), `wlr-layer-shell` Pill/Popover and `StatusNotifierWatcher` tray | `protocol_version: 2`, `hud_visible: true`, `confirmation_available: false`, `hold: "free"` | Capture only. Input injection reports `ok: false` even with a visible HUD. |
 | **Sway 1.10.1 (wlroots)** | `grim` capture (`HEADLESS-1`); `wlr-layer-shell` Pill rendered cleanly below the top bar | `hud_visible: true`, `confirmation_available: false`, clean foreground `daemon run` stop | Capture-only; Alpine container required host `/usr/share/fonts` for `cosmic-text` |
 | **GNOME Shell 46.0** | `xdg-desktop-portal` ScreenCast (opened lazily when capture is requested) | `protocol_version: 2`, `hud_visible: false`, `confirmation_available: false` | No `wlr-layer-shell` overlay on GNOME; input injection `ok: false`; Frame Tap sharing is not available when `hud_visible` is `false` |
-| **Hyprland (wlroots)** | `grim` with `hyprctl` output geometry and focused-window metadata (observation only) | `wlr-layer-shell` | Nested llvmpipe container lacks a usable output; physical-GPU reports welcome |
+| **Hyprland (wlroots)** | `grim` with `hyprctl` output geometry and focused-window metadata (observation only) | `wlr-layer-shell` | Native Wayland is capture-only. X11 capture goes through XWayland, which cannot see native Wayland windows, so the frame is black unless an X11 app is visible. `deskdive doctor` reports a black frame as a failed `X11 image` check. Nested llvmpipe container lacks a usable output; physical-GPU reports welcome |
 
 On Linux without `ffmpeg` on `PATH`, `deskdive record start --json` returns `error: "no_ffmpeg"` with an explicit install hint.
 
 ## App-exclusion coverage, AT-SPI2, and Hold disclosure
 
-- On X11 and Wayland, optional semantic snapshots (`snapshot` and `focused_entry`) use an in-process bounded async `zbus` AT-SPI2 client (compiled out under `--no-default-features`).
+- On X11 and Wayland, optional semantic snapshots (`snapshot` and `focused_entry`) use an in-process bounded async `zbus` AT-SPI2 client (compiled out only when neither `tray` nor `wayland` features are enabled).
 - On X11 use the exact `WM_CLASS` for [window rules](./configuration.md#policy-rules-in-toml-v1) and the desktop ID for `launch_app`. `[privacy] excluded_apps` checks identity before semantic reads and publication, across the full source before cropping.
 - **Native Wayland fails closed with a nonempty exclusion list when it cannot verify every window in the source.** Focused-window metadata alone is insufficient. DeskDive can refuse the configuration before opening a portal. Changing review policy or choosing a smaller crop cannot supply missing coverage.
 - Wayland reports Hold and clean-exclusion capabilities honestly per compositor, refusing gestures or frame sharing whenever exclusion or hold-release safety cannot be proven.
@@ -77,6 +77,7 @@ On Linux without `ffmpeg` on `PATH`, `deskdive record start --json` returns `err
 
 - `[control] wayland_restore_token = true` (default `false`) stores only the ScreenCast selection token in private user storage so repeated captures can skip re-selecting the screen. Turning it off performs zero token file I/O. Restoring a selection grants zero input or approval authority.
 - `[control] wayland_monitor = true` (default `false`) enables opt-in read-only evdev monitoring for physical interruption detection and deduplication. Without verified hardware `/dev/input/event*` monitoring on a live native compositor, Wayland stays strictly capture-only.
+- `[control] wayland_input = true` (default `false`) enables opt-in RemoteDesktop portal input experiments; hold-release and confirmation stay gated unless the compositor verifies both input injection and physical origin.
 
 ## KDE Plasma registration
 

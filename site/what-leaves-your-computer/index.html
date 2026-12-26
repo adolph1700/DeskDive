@@ -30,8 +30,8 @@
       "@type": "Article",
       "headline": "What Leaves Your Computer with DeskDive",
       "description": "Source-grounded privacy, storage, logging, and OWASP Agentic security boundaries for DeskDive v0.5.0.",
-      "datePublished": "2026-12-23",
-      "dateModified": "2026-12-23",
+      "datePublished": "2026-12-26",
+      "dateModified": "2026-12-26",
       "mainEntityOfPage": "https://deskdive.dev/what-leaves-your-computer/",
       "image": "https://deskdive.dev/assets/og.png",
       "author": {
@@ -41,7 +41,10 @@
       "publisher": {
         "@type": "Organization",
         "name": "DeskDive",
-        "url": "https://deskdive.dev/"
+        "url": "https://deskdive.dev/",
+        "sameAs": [
+          "https://github.com/lymvista/DeskDive"
+        ]
       }
     },
     {
@@ -78,6 +81,10 @@
       </nav>
     </div>
   </header>
+
+  <div role="note" style="background:rgba(217,78,40,.08);border-bottom:1px solid rgba(217,78,40,.22);padding:7px 16px;font-size:13px;line-height:1.45;text-align:center">
+    <div class="wrap">Official site: <a href="https://deskdive.dev/">deskdive.dev</a> · <a href="https://github.com/lymvista/DeskDive/releases">github.com/lymvista/DeskDive/releases</a> · <a href="https://deskdive.dev/verify-downloads/">Verify SHA256SUMS</a></div>
+  </div>
 
   <main>
     <section class="page-hero">
@@ -243,16 +250,16 @@
                 </tr>
               </thead>
               <tbody>
-                <tr><td><strong>ASI01</strong> Goal Hijack</td><td>Screen content treated as data; memory framed as non-authoritative reference.</td><td><code>tests/safety_v04_suite.rs</code> (38)</td></tr>
-                <tr><td><strong>ASI02</strong> Tool Misuse</td><td>Typed parsing, execution modes, local escalation, target preflight.</td><td><code>tests/mcp_suite.rs</code> (48), <code>tests/block_suite.rs</code> (23)</td></tr>
-                <tr><td><strong>ASI03</strong> Identity &amp; Privilege</td><td>Single foreground grant, revocable epochs, UID/SID IPC checks.</td><td><code>tests/authority_suite.rs</code> (38), <code>tests/daemon_suite.rs</code> (45)</td></tr>
-                <tr><td><strong>ASI04</strong> Supply Chain</td><td>Preset validation, installer <code>SHA256SUMS</code> verification, isolated signing job.</td><td><code>tests/installer_bad_checksum.rs</code> (1)</td></tr>
-                <tr><td><strong>ASI05</strong> Unexpected Code Exec</td><td>Explicit argv arrays, native target validation, Job Objects on Windows.</td><td><code>tests/supervised_suite.rs</code> (8)</td></tr>
-                <tr><td><strong>ASI06</strong> Memory Poisoning</td><td>Trusted write origins, revision-checked replacement, reference framing.</td><td><code>tests/memory_suite.rs</code> (19), <code>tests/reset_session_suite.rs</code> (6)</td></tr>
-                <tr><td><strong>ASI07</strong> Inter-Agent Comm</td><td>Closed IPC enum, bounded framing, daemon nonce validation.</td><td><code>tests/daemon_suite.rs</code> (45)</td></tr>
-                <tr><td><strong>ASI08</strong> Cascading Failures</td><td>Deadlines, spend limits, uncertain outcomes preserved without blind retry.</td><td><code>tests/fault_matrix_suite.rs</code> (18, 2 ignored), <code>tests/host_suite.rs</code> (37)</td></tr>
-                <tr><td><strong>ASI09</strong> Trust Exploitation</td><td>Private <code>ReviewApproval</code> type; physical HUD click only; zero MCP confirm tool.</td><td><code>tests/mcp_suite.rs</code> (48), <code>tests/control_suite.rs</code> (206)</td></tr>
-                <tr><td><strong>ASI10</strong> Rogue Agents</td><td>Physical takeover, double-Escape (350 ms window), HUD Stop, hold release.</td><td><code>tests/authority_suite.rs</code> (38), <code>tests/safety_v04_suite.rs</code> (38)</td></tr>
+                <tr><td><strong>ASI01</strong> Goal Hijack</td><td>Screen content treated as data; memory framed as non-authoritative reference.</td><td><code>tests/safety_v04_suite.rs</code></td></tr>
+                <tr><td><strong>ASI02</strong> Tool Misuse</td><td>Typed parsing, execution modes, local escalation, target preflight.</td><td><code>tests/mcp_suite.rs</code>, <code>tests/block_suite.rs</code></td></tr>
+                <tr><td><strong>ASI03</strong> Identity &amp; Privilege</td><td>Single foreground grant, revocable epochs, UID/SID IPC checks.</td><td><code>tests/authority_suite.rs</code>, <code>tests/daemon_suite.rs</code></td></tr>
+                <tr><td><strong>ASI04</strong> Supply Chain</td><td>Preset validation, installer <code>SHA256SUMS</code> verification, gated signing job.</td><td><code>src/connect/descriptor.rs</code>, <code>tests/shell_suite.rs</code>, <code>tests/installer_bad_checksum.rs</code></td></tr>
+                <tr><td><strong>ASI05</strong> Unexpected Code Exec</td><td>Explicit argv arrays, native target validation, Job Objects on Windows.</td><td><code>tests/supervised_suite.rs</code></td></tr>
+                <tr><td><strong>ASI06</strong> Memory Poisoning</td><td>Trusted write origins, revision-checked replacement, reference framing.</td><td><code>tests/memory_suite.rs</code>, <code>tests/reset_session_suite.rs</code></td></tr>
+                <tr><td><strong>ASI07</strong> Inter-Agent Comm</td><td>Closed IPC enum, bounded framing, daemon nonce validation.</td><td><code>tests/daemon_suite.rs</code></td></tr>
+                <tr><td><strong>ASI08</strong> Cascading Failures</td><td>Deadlines, spend limits, uncertain outcomes preserved without blind retry.</td><td><code>tests/fault_matrix_suite.rs</code>, <code>tests/host_suite.rs</code></td></tr>
+                <tr><td><strong>ASI09</strong> Trust Exploitation</td><td>Private <code>ReviewApproval</code> type; physical HUD click only; zero MCP confirm tool.</td><td><code>tests/mcp_suite.rs</code>, <code>tests/control_suite.rs</code></td></tr>
+                <tr><td><strong>ASI10</strong> Rogue Agents</td><td>Physical takeover, double-Escape (350 ms window), HUD Stop, hold release.</td><td><code>tests/authority_suite.rs</code>, <code>tests/safety_v04_suite.rs</code></td></tr>
               </tbody>
             </table>
           </div>
@@ -274,7 +281,7 @@ cargo test --locked --test memory_suite</code></pre>
           <p>For strict zero-egress validation, pair loopback-only routing with OS firewall rules or packet capture on the target host. Running inside <code>--network none</code> proves offline execution works, not that a binary never attempts outbound requests under other settings.</p>
           <h3>Current signing and audit disclosures</h3>
           <ul>
-            <li><strong>Windows signing:</strong> Release signing integration via SignPath Foundation is in place; the Windows release signing certificate is currently pending issuance from SignPath Foundation. Verify builds via <code>SHA256SUMS</code>.</li>
+            <li><strong>Windows signing:</strong> Release signing integration via SignPath Foundation is in place; the Windows release signing certificate is completing issuance via SignPath Foundation (Beat 1 ships GitHub Actions builds verified via SHA256SUMS). Verify builds via <code>SHA256SUMS</code>.</li>
             <li><strong>macOS signing:</strong> macOS archives are currently unsigned and not notarized. Clear quarantine via <code>xattr -d com.apple.quarantine</code> or build from source.</li>
             <li><strong>Third-party audits:</strong> No paid independent penetration test has been completed yet. Source, lockfile (<code>389</code> packages), and test suites are public.</li>
           </ul>
@@ -297,6 +304,8 @@ cargo test --locked --test memory_suite</code></pre>
           <a href="../inside-deskdive/">Inside DeskDive</a>
           <a href="../linux/">Linux</a>
           <a href="../windows/">Windows</a>
+          <a href="../macos/">macOS</a>
+          <a href="../verify-downloads/">Verify Downloads</a>
           <a href="../media-kit/">Media Kit</a>
           <a href="../llms.txt">llms.txt</a>
           <a href="../llms-full.txt">llms-full.txt</a>
@@ -306,6 +315,7 @@ cargo test --locked --test memory_suite</code></pre>
         </div>
         <span>MIT OR Apache-2.0 · 2026</span>
       </div>
+      <p style="margin:0;font-size:12px;color:var(--muted,inherit);opacity:.88">Official site: <a href="https://deskdive.dev/">deskdive.dev</a> · <a href="https://github.com/lymvista/DeskDive">github.com/lymvista/DeskDive</a></p>
       <div class="footer-langs" aria-label="Languages">
         <a href="../">English</a>
         <a href="../zh/">简体中文</a>

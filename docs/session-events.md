@@ -15,7 +15,12 @@ Every event is wrapped in `SessionEvent`:
     "mono_us": "12345"
   },
   "session_id": "session-id",
-  "fact": { }
+  "fact": {
+    "gap": {
+      "first_missing": "1",
+      "last_missing": "1"
+    }
+  }
 }
 ```
 
@@ -73,7 +78,7 @@ Enable collection in `deskdive.toml`:
 enabled = true
 ```
 
-Stream events from the running daemon with `deskdive events`:
+Read a one-shot cursor batch of events from the running daemon with `deskdive events` (not a continuous live stream):
 
 ```sh
 # Start from sequence 0
