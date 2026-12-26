@@ -10,55 +10,24 @@ pub fn is_canvas(id: u32, pid: i32, canvas: u32) -> bool {
     id != 0 && id == canvas && pid as u32 == std::process::id()
 }
 
-// The Dock itself, menus and other partial surfaces can take a click.
+/// The Dock keeps a full-screen transparent backdrop at its window
+/// level covering the whole display; it cannot occlude a press. The
+/// caller proves native Dock identity (bundle identifier, never a
+/// localized owner or title) and the exact screen fit.
 pub fn is_dock_backdrop(
-    bundle: Option<&str>,
     layer: i32,
     dock_level: i32,
-    exact_display: bool,
+    native_dock: bool,
+    exact_screen_fit: bool,
 ) -> bool {
-    bundle == Some("com.apple.dock") && layer == dock_level && exact_display
+    layer == dock_level && native_dock && exact_screen_fit
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Selection {
-    Skip,
-    Defer,
-    Take,
-    Stop,
-}
-
-impl Selection {
-    pub fn confirm_sibling(&self, deferred_alpha: Option<f64>) -> bool {
-        *self == Self::Take && deferred_alpha.is_some_and(|alpha| alpha >= 1.0)
-    }
-}
-
-// An untitled layer-zero surface may be a real document. Prefer a titled
-// sibling, but never search through a different application's windows.
-pub fn select_window(
-    pending_pid: Option<i32>,
-    pid: i32,
-    bundle: Option<&str>,
-    titled: bool,
-    alpha: Option<f64>,
-    hit: bool,
-) -> Selection {
-    use Selection::*;
-    if !hit
-        && (pid as u32 == std::process::id()
-            || alpha == Some(0.0)
-            || matches!(bundle, Some("com.apple.dock" | "com.apple.wallpaper.agent")))
-    {
-        return Skip;
-    }
-    if pending_pid.is_some_and(|pending| pending != pid) {
-        return Stop;
-    }
-    if !titled && (!hit || alpha.is_some_and(|a| a < 1.0)) {
-        return Defer;
-    }
-    Take
+/// A surface at exactly zero alpha displays nothing and cannot be
+/// the press target. Translucent (0 < alpha < 1) surfaces can, so
+/// they are never exempted by opacity.
+pub fn is_fully_transparent(alpha: f64) -> bool {
+    alpha <= 0.0
 }
 
 pub fn bundle_id_matches(requested: &str, native: &str) -> bool {
@@ -170,65 +139,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dock_backdrop_requires_native_owner_level_and_exact_display_frame() {
-        let dock = Some("com.apple.dock");
-        assert!(is_dock_backdrop(dock, 20, 20, true));
-        assert!(!is_dock_backdrop(dock, 20, 20, false));
-        assert!(!is_dock_backdrop(dock, 19, 20, true));
-        for app in [None, Some("Dock"), Some("com.apple.dock.example")] {
-            assert!(!is_dock_backdrop(app, 20, 20, true));
-        }
-    }
-
-    #[test]
-    fn foreground_prefers_a_titled_sibling_without_crossing_processes() {
-        use Selection::*;
-        let own = std::process::id() as i32;
-        let pid = own + 1;
-        let editor = Some("org.example.deskdive-editor");
-        assert_eq!(select_window(None, own, None, true, None, false), Skip);
-        assert_eq!(
-            select_window(None, pid, editor, true, Some(0.0), false),
-            Skip
-        );
-        for app in ["com.apple.dock", "com.apple.wallpaper.agent"] {
-            assert_eq!(
-                select_window(None, pid, Some(app), false, None, false),
-                Skip
-            );
-        }
-        assert_eq!(select_window(None, pid, editor, false, None, false), Defer);
-        assert_eq!(
-            select_window(Some(pid), pid, editor, true, None, false),
-            Take
-        );
-        assert_eq!(
-            select_window(Some(pid), pid + 1, editor, true, None, false),
-            Stop
-        );
-    }
-
-    #[test]
-    fn titled_sibling_behind_an_opaque_window_needs_ax_confirmation() {
-        let pid = std::process::id() as i32 + 1;
-        for (alpha, confirm) in [(Some(1.0), true), (Some(0.5), false), (None, false)] {
-            assert_eq!(
-                select_window(None, pid, None, false, alpha, false),
-                Selection::Defer
-            );
-            let sibling = select_window(Some(pid), pid, None, true, Some(1.0), false);
-            assert_eq!(sibling.confirm_sibling(alpha), confirm);
-        }
-    }
-
-    #[test]
-    fn only_a_fading_untitled_sibling_can_yield_an_anchor_to_its_document() {
-        use Selection::*;
-        for alpha in [None, Some(1.0)] {
-            assert_eq!(select_window(None, 1, None, false, alpha, true), Take);
-        }
-        assert_eq!(select_window(None, 1, None, true, Some(0.5), true), Take);
-        assert_eq!(select_window(None, 1, None, false, Some(0.5), true), Defer);
-        assert_eq!(select_window(Some(1), 2, None, true, None, true), Stop);
+    fn dock_backdrop_requires_native_dock_layer_and_exact_display_fit() {
+        assert!(is_dock_backdrop(20, 20, true, true));
+        assert!(!is_dock_backdrop(20, 20, true, false));
+        assert!(!is_dock_backdrop(0, 20, true, true));
+        assert!(!is_dock_backdrop(20, 20, false, true));
+        assert!(is_fully_transparent(0.0));
+        assert!(!is_fully_transparent(0.51));
+        assert!(!is_fully_transparent(1.0));
     }
 }

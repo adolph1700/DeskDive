@@ -603,8 +603,39 @@ fn window_rect(dict: CFRef) -> Option<CGRect> {
             && rect.origin.x.is_finite()
             && rect.origin.y.is_finite()
             && rect.size.width.is_finite()
-            && rect.size.height.is_finite())
+            && rect.size.height.is_finite()
+            && !rect.is_empty())
         .then_some(rect)
+    }
+}
+
+/// `window_rect` also rejects zero-area bounds. Distinguish that case
+/// (a surface that cannot be a hit target) from bounds that are
+/// missing or undecodable, which must fail the whole scan closed.
+fn window_rect_is_genuinely_empty(dict: CFRef) -> bool {
+    unsafe {
+        let value = CFDictionaryGetValue(dict, window::kCGWindowBounds.cast());
+        if value.is_null() {
+            return false;
+        }
+        let mut rect = CGRect::default();
+        CGRectMakeWithDictionaryRepresentation(value, &mut rect)
+            && rect.origin.x.is_finite()
+            && rect.origin.y.is_finite()
+            && rect.size.width.is_finite()
+            && rect.size.height.is_finite()
+            && (rect.size.width <= 0.0 || rect.size.height <= 0.0)
+    }
+}
+
+fn window_alpha(dict: CFRef) -> f64 {
+    unsafe {
+        let alpha = CFDictionaryGetValue(dict, window::kCGWindowAlpha.cast());
+        if alpha.is_null() {
+            1.0
+        } else {
+            msg!(alpha, c"doubleValue", f64)
+        }
     }
 }
 
@@ -715,13 +746,11 @@ fn list_coverage(
     }
     let mut coverage = AppCoverage::Covered;
     for dict in list {
-        let intersects = window_rect(*dict)
-            .filter(|rect| !rect.is_empty())
-            .map(|rect| {
-                displays.iter().any(|s| {
-                    source.contains(s.pixels.x, s.pixels.y) && s.points.is_intersects(&rect)
-                })
-            });
+        let intersects = window_rect(*dict).map(|rect| {
+            displays
+                .iter()
+                .any(|s| source.contains(s.pixels.x, s.pixels.y) && s.points.is_intersects(&rect))
+        });
         match window_coverage(apps, intersects, || unsafe {
             let owner = CFDictionaryGetValue(*dict, window::kCGWindowOwnerPID.cast());
             bundle_id(msg!(owner, c"intValue", i32))
@@ -732,6 +761,10 @@ fn list_coverage(
         }
     }
     coverage
+}
+
+fn auxiliary_layer_zero(width: f64, height: f64) -> bool {
+    width <= 0.0 || height <= 0.0
 }
 
 // Ordinary capture samples Quartz ordering only. NSWorkspace may be stale on a
@@ -812,17 +845,6 @@ pub(super) fn quartz_identity(pid: i32, frame: CGRect) -> Option<(String, u32)> 
     Some((selected.owner?, selected.id))
 }
 
-fn window_alpha(dict: CFRef) -> Option<f64> {
-    unsafe {
-        let value = CFDictionaryGetValue(dict, window::kCGWindowAlpha.cast());
-        if value.is_null() {
-            return None;
-        }
-        let alpha = msg!(value, c"doubleValue", f64);
-        (0.0..=1.0).contains(&alpha).then_some(alpha)
-    }
-}
-
 fn window_in_list(
     list: &CFArray,
     screens: &[Screen],
@@ -830,8 +852,6 @@ fn window_in_list(
     anchor: Option<CGPoint>,
     capture: bool,
 ) -> Option<QuartzWindow> {
-    let mut pending: Option<QuartzWindow> = None;
-    let mut deferred_alpha = None;
     for dict in list {
         unsafe {
             let value = |key| CFDictionaryGetValue(*dict, key);
@@ -855,16 +875,39 @@ fn window_in_list(
             }
             let layer = msg!(layer, c"intValue", i32);
             if layer != 0 {
-                if let Some(p) = anchor {
-                    let rect = window_rect(*dict)?;
-                    if !rect.contains(&p) {
+                if let Some(p) = anchor
+                    && let Some(rect) = window_rect(*dict)
+                    && rect.contains(&p)
+                {
+                    // A fully transparent display-only surface (for
+                    // example the Accessibility hover-text window)
+                    // cannot occlude the press. Translucent surfaces
+                    // still can and are never skipped here.
+                    if filter::is_fully_transparent(window_alpha(*dict)) {
+                        continue;
+                    }
+                    let owner_name = string(window::kCGWindowOwnerName.cast());
+                    let window_name = string(window::kCGWindowName.cast());
+                    let pid = msg!(value(window::kCGWindowOwnerPID.cast()), c"intValue", i32);
+                    let dock_level = CGWindowLevelForKey(7); // kCGDockWindowLevelKey
+                    if filter::is_dock_backdrop(
+                        layer,
+                        dock_level,
+                        layer == dock_level && bundle_id(pid).as_deref() == Some("com.apple.dock"),
+                        screens.iter().any(|s| {
+                            (s.points.origin.x - rect.origin.x).abs() < 1.0
+                                && (s.points.origin.y - rect.origin.y).abs() < 1.0
+                                && (s.points.size.width - rect.size.width).abs() < 1.0
+                                && (s.points.size.height - rect.size.height).abs() < 1.0
+                        }),
+                    ) {
                         continue;
                     }
                     if filter::is_cursor(
                         layer,
                         CGWindowLevelForKey(19), // kCGCursorWindowLevelKey
-                        string(window::kCGWindowOwnerName.cast()),
-                        string(window::kCGWindowName.cast()),
+                        owner_name,
+                        window_name,
                     ) {
                         continue;
                     }
@@ -875,26 +918,10 @@ fn window_in_list(
                         c"unsignedIntValue",
                         u32
                     );
-                    let pid = msg!(value(window::kCGWindowOwnerPID.cast()), c"intValue", i32);
-                    let dock_level = CGWindowLevelForKey(7); // kCGDockWindowLevelKey
-                    if layer == dock_level
-                        && filter::is_dock_backdrop(
-                            bundle_id(pid).as_deref(),
-                            layer,
-                            dock_level,
-                            screens.iter().any(|s| CGRectEqualToRect(s.points, rect)),
-                        )
-                    {
-                        continue;
-                    }
                     if !filter::is_canvas(id, pid, HUD.lock().ok()?.snapshot()?.0[0]) {
                         return None;
                     }
                 }
-                continue;
-            }
-            let rect = window_rect(*dict)?;
-            if rect.is_empty() || anchor.is_some_and(|p| !rect.contains(&p)) {
                 continue;
             }
             let pid = msg!(value(window::kCGWindowOwnerPID.cast()), c"intValue", i32);
@@ -906,34 +933,46 @@ fn window_in_list(
             if pid <= 0 || id == 0 {
                 return None;
             }
+            // Only a genuinely empty surface cannot be the hit target.
+            // A translucent but sized window still receives the press,
+            // so opacity never skips a layer-zero candidate; bounds
+            // that are missing or undecodable fail the scan closed.
+            let Some(rect) = window_rect(*dict) else {
+                if window_rect_is_genuinely_empty(*dict) {
+                    continue;
+                }
+                tracing::warn!(
+                    kind = "window_rect_unavailable",
+                    layer,
+                    pid,
+                    id,
+                    owner = ?string(window::kCGWindowOwnerName.cast()),
+                    title = ?string(window::kCGWindowName.cast()),
+                    "front_window_unavailable"
+                );
+                return None;
+            };
+            if auxiliary_layer_zero(rect.size.width, rect.size.height) {
+                continue;
+            }
+            if anchor.is_some_and(|p| !rect.contains(&p)) {
+                continue;
+            }
             let identity = window_identity(pid, id);
             if semantic::app_excluded(apps, || identity.app.as_deref()) {
                 return None;
             }
             let title = string(window::kCGWindowName.cast()).unwrap_or_default();
-            let alpha = window_alpha(*dict);
-            let choice = filter::select_window(
-                pending.as_ref().map(|w| w.pid),
-                pid,
-                identity.app.as_deref(),
-                !title.trim().is_empty(),
-                alpha,
-                anchor.is_some(),
-            );
-            match choice {
-                filter::Selection::Skip => continue,
-                filter::Selection::Stop => break,
-                filter::Selection::Defer => {
-                    if alpha > deferred_alpha {
-                        deferred_alpha = alpha;
-                    }
-                    if pending.is_some() {
-                        continue;
-                    }
-                }
-                filter::Selection::Take => {}
-            }
-            pending = Some(QuartzWindow {
+            let confirm_pid = if !capture && anchor.is_none() {
+                let workspace = msg!(class(c"NSWorkspace"), c"sharedWorkspace", objc::Id);
+                let front = msg!(workspace, c"frontmostApplication", objc::Id);
+                msg!(front, c"processIdentifier", i32) != pid
+            } else {
+                false
+            };
+            // The first eligible layer-zero window wins, titled or not:
+            // an untitled modal or dialog still receives the press.
+            return Some(QuartzWindow {
                 pid,
                 id,
                 rect,
@@ -944,22 +983,11 @@ fn window_in_list(
                 } else {
                     String::new()
                 },
-                confirm_pid: choice.confirm_sibling(deferred_alpha),
+                confirm_pid,
             });
-            if choice == filter::Selection::Take {
-                break;
-            }
         }
     }
-    let mut selected = pending?;
-    if !capture && anchor.is_none() {
-        unsafe {
-            let workspace = msg!(class(c"NSWorkspace"), c"sharedWorkspace", objc::Id);
-            let front = msg!(workspace, c"frontmostApplication", objc::Id);
-            selected.confirm_pid |= msg!(front, c"processIdentifier", i32) != selected.pid;
-        }
-    }
-    Some(selected)
+    None
 }
 
 pub(super) fn preflight(driver: &MacDesktop, target: &TargetBinding) -> (CheckResult, Option<i32>) {
@@ -1231,10 +1259,21 @@ mod tests {
     }
 
     #[test]
+    fn auxiliary_layer_zero_surfaces_are_skipped() {
+        // A web view's drag-preview window starts with empty bounds
+        // ahead of the real window in Quartz order. Once sized, a
+        // translucent surface is a real hit candidate again: opacity
+        // alone never skips it.
+        assert!(auxiliary_layer_zero(0.0, 0.0));
+        assert!(!auxiliary_layer_zero(280.0, 168.0));
+        assert!(!auxiliary_layer_zero(1440.0, 900.0));
+    }
+
+    #[test]
     fn only_cursor_passes_through_to_the_document_in_the_quartz_fixture() {
         let _pool = Pool::new();
         let document = OwnedCF(unsafe { dd_test_anchor_window(0) });
-        for kind in 1..=4 {
+        for kind in 1..=5 {
             let overlay = OwnedCF(unsafe { dd_test_anchor_window(kind) });
             let list = CFArray::from_copyable(&[overlay.0, document.0]);
             let hit = window_in_list(&list, &[], &[], Some(CGPoint::new(5., 5.)), false);

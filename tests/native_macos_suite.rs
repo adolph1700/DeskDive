@@ -472,6 +472,7 @@ fn unqualified_webview_preview_and_interactive_menu_or_dialog_block_the_anchor()
         ("WKWebView", "Dialog", own + 1, 9),
         ("DeskDive", "Menu", own, 8),
         ("DeskDive", "Dialog", own, 9),
+        ("DeskDiveBenchmark", "Dialog", own + 1, 7),
     ] {
         assert!(!filter::is_cursor(25, 25, Some(owner), Some(title)));
         assert!(!filter::is_canvas(id, pid, 7));
@@ -479,7 +480,23 @@ fn unqualified_webview_preview_and_interactive_menu_or_dialog_block_the_anchor()
     assert!(filter::is_canvas(7, own, 7));
     let hit = function_body(MAC_SCREEN, "fn window_in_list(");
     assert!(hit.contains("if !filter::is_canvas("));
-    assert!(!hit.contains("kCGWindowAlpha") && !hit.contains("WKWebView"));
+    assert!(!hit.contains("kCGWindowAlpha"));
+    assert!(!hit.contains("WKWebView"));
+    assert!(!hit.contains("is_deskdive_overlay"));
+}
+
+#[test]
+fn dock_backdrop_requires_native_dock_layer_and_exact_display_fit() {
+    assert!(filter::is_dock_backdrop(20, 20, true, true));
+    assert!(!filter::is_dock_backdrop(20, 20, true, false));
+    assert!(!filter::is_dock_backdrop(0, 20, true, true));
+    assert!(!filter::is_dock_backdrop(20, 20, false, true));
+    assert!(filter::is_fully_transparent(0.0));
+    assert!(!filter::is_fully_transparent(0.51));
+    assert!(!filter::is_fully_transparent(1.0));
+    let hit = function_body(MAC_SCREEN, "fn window_in_list(");
+    assert!(hit.contains("bundle_id(pid)"));
+    assert!(hit.contains("com.apple.dock"));
 }
 
 #[test]
