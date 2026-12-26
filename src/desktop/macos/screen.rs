@@ -16,6 +16,7 @@ use std::sync::{
     Weak,
     atomic::{AtomicU64, Ordering},
 };
+use std::time::Instant;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Screen {
@@ -606,6 +607,36 @@ fn window_rect(dict: CFRef) -> Option<CGRect> {
     }
 }
 
+/// `window_rect` also rejects zero-area bounds. Distinguish that case
+/// (a surface that cannot be a hit target) from bounds that are
+/// missing or undecodable, which must fail the whole scan closed.
+fn window_rect_is_genuinely_empty(dict: CFRef) -> bool {
+    unsafe {
+        let value = CFDictionaryGetValue(dict, window::kCGWindowBounds.cast());
+        if value.is_null() {
+            return false;
+        }
+        let mut rect = CGRect::default();
+        CGRectMakeWithDictionaryRepresentation(value, &mut rect)
+            && rect.origin.x.is_finite()
+            && rect.origin.y.is_finite()
+            && rect.size.width.is_finite()
+            && rect.size.height.is_finite()
+            && (rect.size.width <= 0.0 || rect.size.height <= 0.0)
+    }
+}
+
+fn window_alpha(dict: CFRef) -> f64 {
+    unsafe {
+        let alpha = CFDictionaryGetValue(dict, window::kCGWindowAlpha.cast());
+        if alpha.is_null() {
+            1.0
+        } else {
+            msg!(alpha, c"doubleValue", f64)
+        }
+    }
+}
+
 pub(super) fn pixel_bounds(screens: &[Screen], rect: CGRect) -> Option<Rect> {
     let (x, y) = (rect.origin.x, rect.origin.y);
     let (right, bottom) = (x + rect.size.width, y + rect.size.height);
@@ -732,32 +763,54 @@ fn list_coverage(
 
 // Ordinary capture samples Quartz ordering only. NSWorkspace may be stale on a
 // capture worker, and AXFocusedApplication can hang even with a messaging timeout.
-// AX focus checks run on the independent entry worker. Recording separately polls
-// Secure Event Input and AXSecureTextField in protected::is_protected_input_active.
+// AX focus confirmation for preflight uses a dedicated, deadline-bound probe.
+// Recording separately polls Secure Event Input and AXSecureTextField in
+// protected::is_protected_input_active.
 pub(super) fn active_window(
     screens: &[Screen],
     apps: &[String],
 ) -> Option<(WindowInfo, WindowIdentity)> {
-    // No AXFocusedApplication priming here: AX calls stay off the capture
-    // worker (they can hang even with a messaging timeout). The
-    // confirmation fallback in window_in_list runs only on the
-    // spawn-blocking preflight/hit paths, inside element()'s 150 ms
-    // messaging timeout.
     front_window(screens, apps, None, true)
 }
 
-fn auxiliary_layer_zero(width: f64, height: f64, alpha: f64) -> bool {
-    width <= 0.0 || height <= 0.0 || alpha < 1.0
+fn auxiliary_layer_zero(width: f64, height: f64) -> bool {
+    width <= 0.0 || height <= 0.0
 }
 
 fn ax_focused_pid() -> Option<i32> {
-    let system = OwnedCF::system().ok()?;
-    let (status, value) = system.copy_attribute(c"AXFocusedApplication").ok()?;
-    let app = protected::ax_focused_application(status, value)
-        .ok()?
-        .element()
+    static SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    ax_focus_probe(&SLOT, || {
+        let system = OwnedCF::system().ok()?;
+        let (status, value) = system.copy_attribute(c"AXFocusedApplication").ok()?;
+        let app = protected::ax_focused_application(status, value)
+            .ok()?
+            .element()
+            .ok()?;
+        app.pid().ok()
+    })
+}
+
+/// A timed-out native query keeps the slot until it returns. A hung AX
+/// server cannot strand preflight or accumulate more focus probes.
+fn ax_focus_probe(
+    slot: &'static tokio::sync::Mutex<()>,
+    query: impl FnOnce() -> Option<i32> + Send + 'static,
+) -> Option<i32> {
+    let deadline = Instant::now() + crate::subprocess::STATELESS_TIMEOUT;
+    let guard = slot.try_lock().ok()?;
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("AX frontmost probe".into())
+        .spawn(move || {
+            let pid = query();
+            drop(guard);
+            let _ = done.send(pid);
+        })
         .ok()?;
-    app.pid().ok()
+    let pid = result
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()??;
+    (Instant::now() < deadline).then_some(pid)
 }
 
 // Quartz returns front-to-back dictionaries. Focus and the first window
@@ -796,7 +849,7 @@ fn window_in_list(
     anchor: Option<CGPoint>,
     capture: bool,
 ) -> Option<(WindowInfo, WindowIdentity)> {
-    let mut fallback: Option<(i32, WindowInfo, WindowIdentity)> = None;
+    let mut ax_confirmation = None;
     for dict in list {
         unsafe {
             let value = |key| CFDictionaryGetValue(*dict, key);
@@ -824,26 +877,21 @@ fn window_in_list(
                     && let Some(rect) = window_rect(*dict)
                     && rect.contains(&p)
                 {
-                    // Fully transparent surfaces cannot occlude the press.
-                    let alpha = value(window::kCGWindowAlpha.cast());
-                    let alpha = if alpha.is_null() {
-                        1.0
-                    } else {
-                        msg!(alpha, c"doubleValue", f64)
-                    };
-                    if alpha <= 0.0 {
+                    // A fully transparent display-only surface (for
+                    // example the Accessibility hover-text window)
+                    // cannot occlude the press. Translucent surfaces
+                    // still can and are never skipped here.
+                    if filter::is_fully_transparent(window_alpha(*dict)) {
                         continue;
                     }
                     let owner_name = string(window::kCGWindowOwnerName.cast());
                     let window_name = string(window::kCGWindowName.cast());
-                    if filter::is_deskdive_overlay(owner_name) {
-                        continue;
-                    }
+                    let pid = msg!(value(window::kCGWindowOwnerPID.cast()), c"intValue", i32);
+                    let dock_level = CGWindowLevelForKey(7); // kCGDockWindowLevelKey
                     if filter::is_dock_backdrop(
                         layer,
-                        CGWindowLevelForKey(7), // kCGDockWindowLevelKey
-                        owner_name,
-                        window_name,
+                        dock_level,
+                        layer == dock_level && bundle_id(pid).as_deref() == Some("com.apple.dock"),
                         screens.iter().any(|s| {
                             (s.points.origin.x - rect.origin.x).abs() < 1.0
                                 && (s.points.origin.y - rect.origin.y).abs() < 1.0
@@ -868,7 +916,6 @@ fn window_in_list(
                         c"unsignedIntValue",
                         u32
                     );
-                    let pid = msg!(value(window::kCGWindowOwnerPID.cast()), c"intValue", i32);
                     if !filter::is_canvas(id, pid, HUD.lock().ok()?.snapshot()?.0[0]) {
                         return None;
                     }
@@ -884,20 +931,26 @@ fn window_in_list(
             if pid <= 0 || id == 0 {
                 return None;
             }
-            // A same-app auxiliary surface (for example a web view's
-            // fading drag-preview window) can precede the real window in
-            // Quartz order. It is empty or semitransparent and cannot be
-            // the hit target, so keep scanning instead of giving up.
+            // Only a genuinely empty surface cannot be the hit target.
+            // A translucent but sized window still receives the press,
+            // so opacity never skips a layer-zero candidate; bounds
+            // that are missing or undecodable fail the scan closed.
             let Some(rect) = window_rect(*dict) else {
-                continue;
+                if window_rect_is_genuinely_empty(*dict) {
+                    continue;
+                }
+                tracing::warn!(
+                    kind = "window_rect_unavailable",
+                    layer,
+                    pid,
+                    id,
+                    owner = ?string(window::kCGWindowOwnerName.cast()),
+                    title = ?string(window::kCGWindowName.cast()),
+                    "front_window_unavailable"
+                );
+                return None;
             };
-            let alpha = value(window::kCGWindowAlpha.cast());
-            let alpha = if alpha.is_null() {
-                1.0
-            } else {
-                msg!(alpha, c"doubleValue", f64)
-            };
-            if auxiliary_layer_zero(rect.size.width, rect.size.height, alpha) {
+            if auxiliary_layer_zero(rect.size.width, rect.size.height) {
                 continue;
             }
             if anchor.is_some_and(|p| !rect.contains(&p)) {
@@ -909,9 +962,11 @@ fn window_in_list(
                 let ns_pid = msg!(front, c"processIdentifier", i32);
                 if ns_pid != pid {
                     // NSWorkspace can report a stale frontmost app on a worker
-                    // without a running AppKit event loop. Confirm with AX
-                    // synchronously before refusing; never accept a mismatch.
-                    let ax_pid = ax_focused_pid();
+                    // without a running AppKit event loop. Confirm through
+                    // the single-slot AX probe before refusing; a busy,
+                    // timed-out, or mismatched probe never accepts. One
+                    // cached sample serves the whole scan.
+                    let ax_pid = *ax_confirmation.get_or_insert_with(ax_focused_pid);
                     if ax_pid != Some(pid) {
                         tracing::warn!(
                             kind = "frontmost_mismatch",
@@ -928,9 +983,6 @@ fn window_in_list(
                         nsworkspace_pid = ns_pid,
                         "front_window_ax_confirmed"
                     );
-                }
-                if anchor.is_some_and(|p| !rect.contains(&p)) {
-                    continue;
                 }
             }
             let identity = window_identity(pid, id);
@@ -949,25 +1001,12 @@ fn window_in_list(
                 app: identity.app.clone(),
                 bounds: pixel_bounds(screens, rect),
             };
-            // An untitled layer-zero surface ahead of a titled window from
-            // the same process is auxiliary (for example a drag-preview
-            // window that has faded in). Prefer the real window below it;
-            // keep the untitled one only as a fallback.
-            if title.is_empty() {
-                if fallback.is_none() {
-                    fallback = Some((pid, info, identity));
-                }
-                continue;
-            }
-            if let Some((fallback_pid, _, _)) = &fallback
-                && pid != *fallback_pid
-            {
-                continue;
-            }
+            // The first eligible layer-zero window wins, titled or not:
+            // an untitled modal or dialog still receives the press.
             return Some((info, identity));
         }
     }
-    fallback.map(|(_, info, identity)| (info, identity))
+    None
 }
 
 pub(super) fn preflight(driver: &MacDesktop, target: &TargetBinding) -> CheckResult {
@@ -1048,11 +1087,26 @@ mod tests {
 
     #[test]
     fn auxiliary_layer_zero_surfaces_are_skipped() {
-        // A web view's drag-preview window starts empty and semitransparent
-        // ahead of the real window in Quartz order.
-        assert!(auxiliary_layer_zero(0.0, 0.0, 0.765));
-        assert!(auxiliary_layer_zero(280.0, 168.0, 0.51));
-        assert!(!auxiliary_layer_zero(1440.0, 900.0, 1.0));
+        // A web view's drag-preview window starts with empty bounds
+        // ahead of the real window in Quartz order. Once sized, a
+        // translucent surface is a real hit candidate again: opacity
+        // alone never skips it.
+        assert!(auxiliary_layer_zero(0.0, 0.0));
+        assert!(!auxiliary_layer_zero(280.0, 168.0));
+        assert!(!auxiliary_layer_zero(1440.0, 900.0));
+    }
+
+    #[test]
+    fn ax_focus_probe_times_out_and_retains_its_slot() {
+        static SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let (release, wait) = std::sync::mpsc::channel();
+        let result = ax_focus_probe(&SLOT, move || {
+            let _ = wait.recv_timeout(std::time::Duration::from_secs(2));
+            Some(123)
+        });
+        assert_eq!(result, None);
+        assert_eq!(ax_focus_probe(&SLOT, || Some(456)), None);
+        let _ = release.send(());
     }
 
     #[test]
@@ -1230,7 +1284,7 @@ mod tests {
     fn only_cursor_passes_through_to_the_document_in_the_quartz_fixture() {
         let _pool = Pool::new();
         let document = OwnedCF(unsafe { dd_test_anchor_window(0) });
-        for kind in 1..=4 {
+        for kind in 1..=5 {
             let overlay = OwnedCF(unsafe { dd_test_anchor_window(kind) });
             let list = CFArray::from_copyable(&[overlay.0, document.0]);
             let hit = window_in_list(&list, &[], &[], Some(CGPoint::new(5., 5.)), false);

@@ -90,19 +90,6 @@ Prior `v0.4.0` to `v0.4.2` reference benchmarks remain unchanged for historical 
 - `omlab/VLX-Decide-1.0-2B` (`engine/vlx`, RTX 4090): `403.71 ms p50`.
 - Decider comparison (RTX 4090, 46-case fixture): `LiquidAI/d1-2B` `41/46` (`9.5 ms` text / `111.3 ms` vision), `StrandsAgents/strands-decider-E2B` `40/46` (`48.7 ms` / `135.0 ms`), `omlab/VLX-Decide-1.0-2B` `38/46` (`36.6 ms` / `171.7 ms`).
 
-## Live-fixture rerun on `main` (`0bf4317`, 2026-12-25, agy `gemini-helium-high`)
-
-`luna_loop.py --client agy --helium-effort high`, release binary, LaunchServices-launched fixtures. Stock `0bf4317` failed every act-heavy case: the full-screen Dock backdrop window (layer 20) was treated as an occluder (`preflight_unavailable` on all drags), WKWebView drag-preview auxiliary windows flipped the reported `active_window` identity (`scope_lost`), and inline act observations omitted the top-level `active_window` the scope guard keys on. Porting the issue-#308 foreground-scan fixes (auxiliary/transparent skip, untitled-window fallback deferral, AXFocusedApplication confirmation + capture priming, Dock/DeskDive-overlay skips) plus the inline `active_window` hoist restored all grades:
-
-| Case | Stock `0bf4317` | Fixed build (this commit) |
-| --- | --- | --- |
-| storyboard | 2/7, scope_lost, 16 calls / 10 errors | **7/7 valid**, finish 81.27 s, 9 calls, 0 errors |
-| dispatch | 0/6, 15 calls / 9 errors | **6/6** (trace invalid: 1 guard block), finish 321.68 s, 54 calls |
-| readout | 7/7 valid, 28.57 s | **7/7 valid**, finish 31.92 s, 3 calls |
-| wayfinding | 1/4, scope_lost | **4/4** (trace invalid: 1 guard block), finish 124.16 s, 14 calls |
-
-Single-run samples (no median); dispatch/wayfinding finish times are slower than their historical medians — retry/error variance, not yet characterized. Harness note: the acting lock is account-wide, so benchmarks require no other acting DeskDive process (resident MCP stopped for these runs).
-
 ## Uncovered environments and gated items
 
 - Wayland native input actuation (Stage 3), trusted confirmation (Stage 4), and physical `evdev` `t2 - t0` measurements.

@@ -472,6 +472,7 @@ fn unqualified_webview_preview_and_interactive_menu_or_dialog_block_the_anchor()
         ("WKWebView", "Dialog", own + 1, 9),
         ("DeskDive", "Menu", own, 8),
         ("DeskDive", "Dialog", own, 9),
+        ("DeskDiveBenchmark", "Dialog", own + 1, 7),
     ] {
         assert!(!filter::is_cursor(25, 25, Some(owner), Some(title)));
         assert!(!filter::is_canvas(id, pid, 7));
@@ -479,37 +480,23 @@ fn unqualified_webview_preview_and_interactive_menu_or_dialog_block_the_anchor()
     assert!(filter::is_canvas(7, own, 7));
     let hit = function_body(MAC_SCREEN, "fn window_in_list(");
     assert!(hit.contains("if !filter::is_canvas("));
+    assert!(!hit.contains("kCGWindowAlpha"));
     assert!(!hit.contains("WKWebView"));
+    assert!(!hit.contains("is_deskdive_overlay"));
 }
 
 #[test]
-fn dock_backdrop_and_deskdive_overlays_are_not_occluders() {
-    assert!(filter::is_dock_backdrop(
-        20,
-        20,
-        Some("Dock"),
-        Some("Dock"),
-        true
-    ));
-    assert!(!filter::is_dock_backdrop(
-        20,
-        20,
-        Some("Dock"),
-        Some("Dock"),
-        false
-    ));
-    assert!(!filter::is_dock_backdrop(
-        0,
-        20,
-        Some("Dock"),
-        Some("Dock"),
-        true
-    ));
-    assert!(filter::is_deskdive_overlay(Some("deskdive")));
-    assert!(filter::is_deskdive_overlay(Some("DeskDive")));
-    assert!(filter::is_deskdive_overlay(Some("DeskDiveBenchmark")));
-    assert!(!filter::is_deskdive_overlay(Some("Finder")));
-    assert!(!filter::is_deskdive_overlay(None));
+fn dock_backdrop_requires_native_dock_layer_and_exact_display_fit() {
+    assert!(filter::is_dock_backdrop(20, 20, true, true));
+    assert!(!filter::is_dock_backdrop(20, 20, true, false));
+    assert!(!filter::is_dock_backdrop(0, 20, true, true));
+    assert!(!filter::is_dock_backdrop(20, 20, false, true));
+    assert!(filter::is_fully_transparent(0.0));
+    assert!(!filter::is_fully_transparent(0.51));
+    assert!(!filter::is_fully_transparent(1.0));
+    let hit = function_body(MAC_SCREEN, "fn window_in_list(");
+    assert!(hit.contains("bundle_id(pid)"));
+    assert!(hit.contains("com.apple.dock"));
 }
 
 #[test]
@@ -533,7 +520,7 @@ fn only_the_exact_native_cursor_can_be_ignored_at_the_anchor() {
     let hit = function_body(MAC_SCREEN, "fn window_in_list(");
     assert!(hit.contains("CGWindowLevelForKey(19)"));
     assert!(hit.contains("filter::is_cursor("));
-    assert!(hit.contains("filter::is_dock_backdrop("));
+    assert!(!hit.contains("kCGWindowAlpha"));
 }
 
 #[test]
@@ -1817,12 +1804,24 @@ fn capture_path_has_no_ax_focus_reads() {
         .find("!capture && anchor.is_none()")
         .expect("non-capture foreground-probe guard");
     let call = windows
-        .find("ax_focused_pid()")
+        .find("get_or_insert_with(ax_focused_pid)")
         .expect("AX confirmation call");
     assert!(
         guard < call,
         "AX confirmation must stay behind the non-capture foreground-probe guard"
     );
+    assert!(windows.contains("if ax_pid != Some(pid)"));
+    let focus = function_body(MAC_SCREEN, "fn ax_focused_pid(");
+    assert!(focus.contains("ax_focus_probe(&SLOT,"));
+    assert!(focus.contains("c\"AXFocusedApplication\""));
+    // The probe itself is single-slot and deadline-bound: busy or
+    // timed-out reads are unavailable, and a hung query keeps the
+    // slot until it really returns.
+    let probe = function_body(MAC_SCREEN, "fn ax_focus_probe(");
+    assert!(probe.contains(".try_lock()"));
+    assert!(probe.contains("std::thread::Builder::new()"));
+    assert!(probe.contains("recv_timeout(deadline.saturating_duration_since(Instant::now()))"));
+    assert!(!probe.contains("spawn_blocking"));
 }
 
 #[test]

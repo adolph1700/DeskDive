@@ -2034,6 +2034,8 @@ async fn point_feedback_is_independent_of_verification_on_both_transports() {
                     assert!(result.get("structuredContent").is_none());
                     assert_eq!(data["observation"]["observation_id"], 2);
                     assert_eq!(data["observation"]["bounds"]["x"], -20);
+                    assert_eq!(data["observation"]["active_window"]["title"], "Draft");
+                    assert!(data.get("active_window").is_none());
                     assert_eq!(content.len(), 2);
                     assert_eq!(content[1]["mimeType"], "image/jpeg");
                     let jpeg = STANDARD

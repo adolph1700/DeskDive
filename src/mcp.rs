@@ -2190,12 +2190,6 @@ impl ClientSession<'_> {
                     id,
                 });
                 data["observation"] = meta;
-                // Mirror the standalone-observe shape: consumers keyed on
-                // the top-level active_window must not read an inline
-                // observation as window-less.
-                if let Some(active) = data["observation"].get("active_window").cloned() {
-                    data["active_window"] = active;
-                }
                 images.push(image);
                 permits.push(bytes);
             }

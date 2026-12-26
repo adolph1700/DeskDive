@@ -5,26 +5,24 @@ pub fn is_cursor(layer: i32, cursor_level: i32, owner: Option<&str>, title: Opti
     layer == cursor_level && owner == Some("Window Server") && title == Some("Cursor")
 }
 
-// There is no qualified WKWebView preview exception. The only other
-// mouse-transparent overlay we can prove is our own registered Canvas.
-/// DeskDive overlays (pill/canvas of any DeskDive process) are
-/// mouse-transparent by design; a second DeskDive process's canvas
-/// must not read as an occluder of this process's press.
-pub fn is_deskdive_overlay(owner: Option<&str>) -> bool {
-    owner.is_some_and(|name| name.to_ascii_lowercase().contains("deskdive"))
-}
-
 /// The Dock keeps a full-screen transparent backdrop at its window
-/// level (owner/name "Dock") covering the whole display; it cannot
-/// occlude a press. The caller proves the exact screen fit.
+/// level covering the whole display; it cannot occlude a press. The
+/// caller proves native Dock identity (bundle identifier, never a
+/// localized owner or title) and the exact screen fit.
 pub fn is_dock_backdrop(
     layer: i32,
     dock_level: i32,
-    owner: Option<&str>,
-    title: Option<&str>,
+    native_dock: bool,
     exact_screen_fit: bool,
 ) -> bool {
-    layer == dock_level && owner == Some("Dock") && title == Some("Dock") && exact_screen_fit
+    layer == dock_level && native_dock && exact_screen_fit
+}
+
+/// A surface at exactly zero alpha displays nothing and cannot be
+/// the press target. Translucent (0 < alpha < 1) surfaces can, so
+/// they are never exempted by opacity.
+pub fn is_fully_transparent(alpha: f64) -> bool {
+    alpha <= 0.0
 }
 
 pub fn is_canvas(id: u32, pid: i32, canvas: u32) -> bool {
