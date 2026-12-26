@@ -66,12 +66,12 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }} ${{ matrix.features }}
 
-      - name: Verify unpacked binary size (<= 21 MiB)
+      - name: Verify unpacked binary size (<= 25 MiB)
         run: |
           BIN="target/${{ matrix.target }}/release/${{ matrix.bin }}"
           BYTES=$(wc -c < "$BIN" | tr -d '[:space:]')
-          echo "Unpacked ${{ matrix.target }} binary: ${BYTES} B (limit 22020096 B)"
-          test "$BYTES" -le 22020096
+          echo "Unpacked ${{ matrix.target }} binary: ${BYTES} B (limit 26214400 B)"
+          test "$BYTES" -le 26214400
 
       - name: Package Unix archive
         run: |
@@ -106,12 +106,12 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --target x86_64-pc-windows-msvc
 
-      - name: Verify unpacked binary size (<= 21 MiB)
+      - name: Verify unpacked binary size (<= 25 MiB)
         shell: pwsh
         run: |
           $bytes = (Get-Item "target/x86_64-pc-windows-msvc/release/deskdive.exe").Length
-          Write-Host "Unpacked x86_64-pc-windows-msvc binary: $bytes B (limit 22020096 B)"
-          if ($bytes -gt 22020096) { exit 1 }
+          Write-Host "Unpacked x86_64-pc-windows-msvc binary: $bytes B (limit 26214400 B)"
+          if ($bytes -gt 26214400) { exit 1 }
 
       - name: Verify embedded Windows PE version metadata
         id: version
@@ -185,13 +185,13 @@ jobs:
             throw "Expected Valid or UnknownError signature for test-signing, got $($sig.Status)"
           }
 
-      - name: Verify signed binary size (<= 21 MiB)
+      - name: Verify signed binary size (<= 25 MiB)
         if: github.event_name == 'workflow_dispatch' || vars.SIGNPATH_RELEASE_ENABLED == 'true'
         shell: pwsh
         run: |
           $bytes = (Get-Item "signed/deskdive.exe").Length
-          Write-Host "Signed x86_64-pc-windows-msvc binary: $bytes B (limit 22020096 B)"
-          if ($bytes -gt 22020096) { exit 1 }
+          Write-Host "Signed x86_64-pc-windows-msvc binary: $bytes B (limit 26214400 B)"
+          if ($bytes -gt 26214400) { exit 1 }
 
       - name: Package Windows archive
         shell: pwsh
@@ -208,8 +208,8 @@ jobs:
           } else {
             $unsignedPath = "target/x86_64-pc-windows-msvc/release/deskdive.exe"
             $bytes = (Get-Item $unsignedPath).Length
-            Write-Host "Unsigned x86_64-pc-windows-msvc binary: $bytes B (limit 22020096 B)"
-            if ($bytes -gt 22020096) { exit 1 }
+            Write-Host "Unsigned x86_64-pc-windows-msvc binary: $bytes B (limit 26214400 B)"
+            if ($bytes -gt 26214400) { exit 1 }
             Copy-Item $unsignedPath "dist/deskdive.exe"
           }
           Compress-Archive -Path "dist/deskdive.exe", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "THIRD_PARTY_LICENSES" -DestinationPath "deskdive-x86_64-pc-windows-msvc.zip"

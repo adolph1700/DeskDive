@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Inside DeskDive | Architecture and 4-Platform Benchmarks</title>
-  <meta name="description" content="Single-binary Rust design under the 21 MiB ceiling, 4 OS backends, execution pipeline, binary sizes, and measured X11, Wayland, macOS M4, and Windows timings.">
+  <meta name="description" content="Single-binary Rust design under the 25 MiB ceiling, 4 OS backends, execution pipeline, binary sizes, and measured X11, Wayland, macOS M4, and Windows timings.">
   <link rel="canonical" href="https://deskdive.dev/inside-deskdive/">
   <link rel="icon" type="image/png" href="../assets/favicon.png">
   <link rel="alternate" type="text/plain" href="https://deskdive.dev/llms.txt" title="DeskDive LLM Context">
@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="../assets/fonts/fonts.css">
   <link rel="stylesheet" href="../styles.css">
   <meta property="og:title" content="Inside DeskDive | Architecture and 4-Platform Benchmarks">
-  <meta property="og:description" content="Single-binary Rust design under the 21 MiB ceiling, 4 OS backends, execution pipeline, binary sizes, and measured X11, Wayland, macOS M4, and Windows timings.">
+  <meta property="og:description" content="Single-binary Rust design under the 25 MiB ceiling, 4 OS backends, execution pipeline, binary sizes, and measured X11, Wayland, macOS M4, and Windows timings.">
   <meta property="og:type" content="article">
   <meta property="og:url" content="https://deskdive.dev/inside-deskdive/">
   <meta property="og:image" content="https://deskdive.dev/assets/og.png">
@@ -20,7 +20,7 @@
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Inside DeskDive | Architecture and 4-Platform Benchmarks">
-  <meta name="twitter:description" content="Single-binary Rust design under the 21 MiB ceiling, 4 OS backends, execution pipeline, binary sizes, and measured X11, Wayland, macOS M4, and Windows timings.">
+  <meta name="twitter:description" content="Single-binary Rust design under the 25 MiB ceiling, 4 OS backends, execution pipeline, binary sizes, and measured X11, Wayland, macOS M4, and Windows timings.">
   <meta name="twitter:image" content="https://deskdive.dev/assets/og.png">
   <script type="application/ld+json">
 {
@@ -91,7 +91,7 @@
       <div class="wrap">
         <div class="breadcrumb"><a href="../">DeskDive</a> / Inside DeskDive</div>
         <h1 class="page-title">Inside DeskDive: where every millisecond goes</h1>
-        <p class="page-lead">How a single stripped Rust binary under the 21 MiB ceiling keeps observation, policy gating, and hold release fast across Linux X11, Wayland, macOS, and Windows without bundled runtimes or mandatory CUDA.</p>
+        <p class="page-lead">How a single stripped Rust binary under the 25 MiB ceiling keeps observation, policy gating, and hold release fast across Linux X11, Wayland, macOS, and Windows without bundled runtimes or mandatory CUDA.</p>
       </div>
     </section>
 
@@ -128,7 +128,7 @@
                 <tr><th>Engineering dimension</th><th>Native single Rust binary (DeskDive)</th><th>Electron / script desktop shells</th></tr>
               </thead>
               <tbody>
-                <tr><td><strong>Binary footprint</strong></td><td><strong>14.3-18.1 MiB</strong> stripped (&lt;= 21 MiB ceiling)</td><td>150-300+ MiB bundled browser and runtime</td></tr>
+                <tr><td><strong>Binary footprint</strong></td><td><strong>14.3-18.1 MiB</strong> stripped (&lt;= 25 MiB ceiling)</td><td>150-300+ MiB bundled browser and runtime</td></tr>
                 <tr><td><strong>Cold CLI overhead</strong></td><td><strong>1.05 ms</strong> wall time, <strong>6.2 MiB</strong> peak RSS</td><td>Multi-process Chromium startup and idle RAM</td></tr>
                 <tr><td><strong>Capture and takeover path</strong></td><td>Direct OS APIs (<code>5.74 ms</code> X11 capture, <code>&lt;10 ms</code> takeover release)</td><td>Layered IPC bridges and garbage-collected timers</td></tr>
                 <tr><td><strong>Local confirmation boundary</strong></td><td>OS overlay gate unreachable from any MCP tool or model call</td><td>Often shares process or renderer context with automation loop</td></tr>
@@ -147,7 +147,7 @@
               </thead>
               <tbody>
                 <tr><td><strong>macOS Apple Silicon</strong> (<code>aarch64-apple-darwin</code>)</td><td>15,039,024</td><td>14.342</td><td>6.658 MiB headroom below ceiling (official ABI)</td></tr>
-                <tr><td><strong>Windows x64</strong> (<code>x86_64-pc-windows-gnu</code> ref)</td><td>15,929,344</td><td>15.191</td><td>GNU ref; official release ships MSVC (&lt;= 22,020,096 B)</td></tr>
+                <tr><td><strong>Windows x64</strong> (<code>x86_64-pc-windows-gnu</code> ref)</td><td>15,929,344</td><td>15.191</td><td>GNU ref; official release ships MSVC (&lt;= 26,214,400 B)</td></tr>
                 <tr><td><strong>Linux x86_64</strong> (<code>--no-default-features</code>)</td><td>16,958,712</td><td>16.173</td><td>Zero D-Bus crates (4.827 MiB headroom)</td></tr>
                 <tr><td><strong>Linux x86_64</strong> (<code>default</code>)</td><td>18,016,432</td><td>17.182</td><td>X11 + AT-SPI2 (3.818 MiB headroom)</td></tr>
                 <tr><td><strong>Linux x86_64</strong> (<code>--no-default-features --features wayland</code>)</td><td>18,549,160</td><td>17.690</td><td>Wayland without default tray feature (3.310 MiB headroom)</td></tr>

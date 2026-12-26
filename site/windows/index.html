@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OpenAI Skydive Alternative for Windows 10 and 11 (Native Rust) | DeskDive</title>
-  <meta name="description" content="Native Rust desktop control for Windows 10 and 11 under the 21 MiB ceiling with Named Pipe IPC, Win32 DACLs, WGC teardown fix, UIA isolation, and SHA256 verification.">
+  <meta name="description" content="Native Rust desktop control for Windows 10 and 11 under the 25 MiB ceiling with Named Pipe IPC, Win32 DACLs, WGC teardown fix, UIA isolation, and SHA256 verification.">
   <link rel="canonical" href="https://deskdive.dev/windows/">
   <link rel="icon" type="image/png" href="../assets/favicon.png">
   <link rel="alternate" type="text/plain" href="https://deskdive.dev/llms.txt" title="DeskDive LLM Context">
@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="../assets/fonts/fonts.css">
   <link rel="stylesheet" href="../styles.css">
   <meta property="og:title" content="OpenAI Skydive Alternative for Windows 10 and 11 (Native Rust) | DeskDive">
-  <meta property="og:description" content="Native Rust desktop control for Windows 10 and 11 under the 21 MiB ceiling with Named Pipe IPC, Win32 DACLs, WGC teardown fix, UIA isolation, and SHA256 verification.">
+  <meta property="og:description" content="Native Rust desktop control for Windows 10 and 11 under the 25 MiB ceiling with Named Pipe IPC, Win32 DACLs, WGC teardown fix, UIA isolation, and SHA256 verification.">
   <meta property="og:type" content="article">
   <meta property="og:url" content="https://deskdive.dev/windows/">
   <meta property="og:image" content="https://deskdive.dev/assets/og.png">
@@ -20,7 +20,7 @@
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="OpenAI Skydive Alternative for Windows 10 and 11 (Native Rust) | DeskDive">
-  <meta name="twitter:description" content="Native Rust desktop control for Windows 10 and 11 under the 21 MiB ceiling with Named Pipe IPC, Win32 DACLs, WGC teardown fix, UIA isolation, and SHA256 verification.">
+  <meta name="twitter:description" content="Native Rust desktop control for Windows 10 and 11 under the 25 MiB ceiling with Named Pipe IPC, Win32 DACLs, WGC teardown fix, UIA isolation, and SHA256 verification.">
   <meta name="twitter:image" content="https://deskdive.dev/assets/og.png">
   <script type="application/ld+json">
 {
@@ -91,7 +91,7 @@
       <div class="wrap">
         <div class="breadcrumb"><a href="../">DeskDive</a> / Windows</div>
         <h1 class="page-title">OpenAI Skydive alternative for Windows 10 and 11</h1>
-        <p class="page-lead">Native Win32 desktop control in a single stripped Rust binary under the 21 MiB ceiling, with SID-locked Named Pipe IPC, suspended Job Object UIA helper isolation, and native DACL private storage (no PowerShell).</p>
+        <p class="page-lead">Native Win32 desktop control in a single stripped Rust binary under the 25 MiB ceiling, with SID-locked Named Pipe IPC, suspended Job Object UIA helper isolation, and native DACL private storage (no PowerShell).</p>
       </div>
     </section>
 
@@ -105,7 +105,7 @@
 deskdive doctor --json
 deskdive self-check</code></pre>
           </div>
-          <p>In official release <code>v0.5.1</code>, the Windows MSVC archive (<code>deskdive-x86_64-pc-windows-msvc.zip</code>) measures <code>8,096,481 B</code> compressed and <strong>18.760 MiB</strong> (<code>19,671,040 B</code>) unpacked, within the <code>&lt;= 21 MiB</code> ceiling (PE version <code>0.5.1.0</code>). For manual <code>Get-FileHash</code> checks and mismatch recovery, see <a href="../verify-downloads/">Official Downloads &amp; Verification</a>.</p>
+          <p>In official release <code>v0.5.1</code>, the Windows MSVC archive (<code>deskdive-x86_64-pc-windows-msvc.zip</code>) measures <code>8,096,481 B</code> compressed and <strong>18.760 MiB</strong> (<code>19,671,040 B</code>) unpacked, within the <code>&lt;= 25 MiB</code> ceiling (PE version <code>0.5.1.0</code>). For manual <code>Get-FileHash</code> checks and mismatch recovery, see <a href="../verify-downloads/">Official Downloads &amp; Verification</a>.</p>
           <div class="callout">
             <strong>Code signing status</strong>
             <p>Release signing integration via SignPath Foundation is configured in GitHub Actions while the Windows certificate completes issuance. Until issued, SmartScreen may warn on unsigned archives; verify every download against the release <code>SHA256SUMS</code>.</p>

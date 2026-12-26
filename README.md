@@ -1,6 +1,6 @@
 ---
 name: deskdive
-description: Native Rust desktop control for any AI model or coding agent on Linux, macOS, and Windows. One stripped binary under 21 MiB with physical-input pause, local Confirm gates, and stdio MCP.
+description: Native Rust desktop control for any AI model or coding agent on Linux, macOS, and Windows. One stripped binary under 25 MiB with physical-input pause, local Confirm gates, and stdio MCP.
 ---
 
 <div align="center">
@@ -11,7 +11,7 @@ description: Native Rust desktop control for any AI model or coding agent on Lin
   <img alt="DeskDive" src="assets/deskdive-logo-light.png" width="260">
 </picture>
 
-<p><strong>Give any AI model or coding agent native desktop eyes and hands in one Rust binary under 21 MiB.</strong></p>
+<p><strong>Give any AI model or coding agent native desktop eyes and hands in one Rust binary under 25 MiB.</strong></p>
 
 <p><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a> | <a href="docs/i18n/README.de.md">Deutsch</a> | <a href="docs/i18n/README.ja.md">日本語</a> | <a href="docs/i18n/README.ko.md">한국어</a> | <a href="docs/i18n/README.es.md">Español</a> | <a href="docs/i18n/README.pt-BR.md">Português</a> | <a href="docs/i18n/README.ru.md">Русский</a></p>
 
@@ -30,7 +30,7 @@ description: Native Rust desktop control for any AI model or coding agent on Lin
 </div>
 
 - **Control stays with you.** Moving your mouse or pressing a key pauses automation and releases held keys. High-risk actions pause at a local `Confirm` dialog that MCP tools cannot click or bypass.
-- **Native speed with zero browser bloat.** One stripped Rust binary under `21 MiB` talks directly to your OS with click-through overlays, no Electron shell, and no GPU required.
+- **Native speed with zero browser bloat.** One stripped Rust binary under `25 MiB` talks directly to your OS with click-through overlays, no Electron shell, and no GPU required.
 - **Plugs into your existing workflow.** Connect 6 coding agents over stdio MCP, launch installed agent CLIs from DeskDive, or run offline with local `Ollama`.
 
 ---
@@ -57,7 +57,7 @@ Read https://raw.githubusercontent.com/lymvista/DeskDive/main/skills/deskdive/SK
 ```sh
 # Linux or macOS (Linux release archives include Wayland support)
 curl -fsSL https://deskdive.dev/install.sh | sh
-# From source (v0.5.1, Rust 1.89+; add --features wayland on Linux)
+# From source (v0.5.2, Rust 1.89+; add --features wayland on Linux)
 cargo install --locked --git https://github.com/lymvista/DeskDive
 ```
 
@@ -116,7 +116,7 @@ deskdive doctor --json
 
 ![DeskDive official release binary sizes and native platform timings](assets/deskdive-benchmarks.png)
 
-Official stripped release binaries span **`14.4-18.8 MiB`** across Linux, macOS, and Windows, all below the `21 MiB` ceiling.
+Official stripped release binaries span **`14.4-18.8 MiB`** across Linux, macOS, and Windows, all below the `25 MiB` ceiling.
 
 | Platform | Binary size | Measured highlights | Current scope |
 | --- | --- | --- | --- |
@@ -158,7 +158,7 @@ No built-in analytics or crash uploader. Full data-flow matrix, `zeroize` limits
 | Models | Any local or cloud model across 5 roles | OpenAI models only |
 | Platforms | Linux (X11 & Wayland), macOS, Windows | macOS & Windows ChatGPT app (no Linux) |
 | Interfaces | 8-lang TUI, 18/19 CLI (`--json`), MCP, `agent_shell` | Consumer desktop app UI |
-| Distribution | Single binary (`<= 21 MiB`), BYO keys or local | Subscription tier (see dated pages) |
+| Distribution | Single binary (`<= 25 MiB`), BYO keys or local | Subscription tier (see dated pages) |
 
 Dated pricing, regional access, and tradeoff notes: [comparison](https://deskdive.dev/openai-skydive-alternative/) · [cost math](https://deskdive.dev/skydive-cost-math/) · [EEA/UK/CH](https://deskdive.dev/openai-skydive-alternative-eu-uk/).
 

@@ -1,6 +1,6 @@
 ---
 name: deskdive
-description: Нативное управление рабочим столом на Rust для любой ИИ-модели или coding-агента на Linux, macOS и Windows. Один бинарник до 21 MiB с паузой при вводе, локальным Confirm и stdio MCP.
+description: Нативное управление рабочим столом на Rust для любой ИИ-модели или coding-агента на Linux, macOS и Windows. Один бинарник до 25 MiB с паузой при вводе, локальным Confirm и stdio MCP.
 ---
 
 <div align="center">
@@ -11,7 +11,7 @@ description: Нативное управление рабочим столом �
   <img alt="DeskDive" src="../../assets/deskdive-logo-light.png" width="260">
 </picture>
 
-<p><strong>Один бинарник Rust до 21 MiB даёт любой ИИ-модели или coding-агенту нативное управление рабочим столом.</strong></p>
+<p><strong>Один бинарник Rust до 25 MiB даёт любой ИИ-модели или coding-агенту нативное управление рабочим столом.</strong></p>
 
 <p><a href="../../README.md">English</a> | <a href="../../README.zh-CN.md">简体中文</a> | <a href="../../docs/i18n/README.de.md">Deutsch</a> | <a href="../../docs/i18n/README.ja.md">日本語</a> | <a href="../../docs/i18n/README.ko.md">한국어</a> | <a href="../../docs/i18n/README.es.md">Español</a> | <a href="../../docs/i18n/README.pt-BR.md">Português</a> | <strong>Русский</strong></p>
 
@@ -30,7 +30,7 @@ description: Нативное управление рабочим столом �
 </div>
 
 - **Контроль остаётся у вас.** Движение мыши или нажатие клавиши ставит работу на паузу и отпускает зажатые клавиши. Рискованные действия ждут локального клика в `Confirm` вне MCP.
-- **Нативная скорость без браузерного ядра.** Один компактный бинарник Rust до `21 MiB` работает напрямую с ОС, без Electron и без обязательного GPU.
+- **Нативная скорость без браузерного ядра.** Один компактный бинарник Rust до `25 MiB` работает напрямую с ОС, без Electron и без обязательного GPU.
 - **Встраивается в привычный стек.** Подключается к 6 хостам по stdio MCP, запускает локальные CLI или работает офлайн через `Ollama`.
 
 ---
@@ -57,7 +57,7 @@ Read https://raw.githubusercontent.com/lymvista/DeskDive/main/skills/deskdive/SK
 ```sh
 # Linux или macOS (архивы Linux включают поддержку Wayland)
 curl -fsSL https://deskdive.dev/install.sh | sh
-# Из исходников (v0.5.1, Rust 1.89+; для Linux добавьте --features wayland)
+# Из исходников (v0.5.2, Rust 1.89+; для Linux добавьте --features wayland)
 cargo install --locked --git https://github.com/lymvista/DeskDive
 ```
 
@@ -116,7 +116,7 @@ deskdive doctor --json
 
 ![Размеры официальных релизных сборок DeskDive и тайминги платформ](../../assets/deskdive-benchmarks.png)
 
-Официальные релизные бинарники занимают **`14.4-18.8 MiB`**, все ниже лимита `21 MiB`.
+Официальные релизные бинарники занимают **`14.4-18.8 MiB`**, все ниже лимита `25 MiB`.
 
 | Платформа | Размер | Ключевые замеры | Текущий охват |
 | --- | --- | --- | --- |
@@ -158,7 +158,7 @@ DeskDive держит проверки безопасности вне моде�
 | Модели | Любая локальная или облачная модель в 5 ролях | Только модели OpenAI |
 | Платформы | Linux (X11 и Wayland), macOS, Windows | macOS и Windows ChatGPT (нет Linux) |
 | Интерфейсы | TUI (8 языков), 18/19 CLI (`--json`), MCP, `agent_shell` | Приложение для рабочего стола |
-| Поставка | Один бинарник (`<= 21 MiB`), свои ключи или локально | Подписка (см. страницы с датой) |
+| Поставка | Один бинарник (`<= 25 MiB`), свои ключи или локально | Подписка (см. страницы с датой) |
 
 Актуальные расчёты и ограничения: [сравнение](https://deskdive.dev/openai-skydive-alternative/) · [стоимость](https://deskdive.dev/skydive-cost-math/) · [EEA/UK/CH](https://deskdive.dev/openai-skydive-alternative-eu-uk/).
 

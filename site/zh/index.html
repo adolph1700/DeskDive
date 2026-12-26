@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DeskDive | 接任意模型的原生 Rust 桌面控制引擎</title>
-  <meta name="description" content="单个 <= 21 MiB 原生 Rust 二进制文件，覆盖 Linux（X11 与 Wayland）、macOS 与 Windows。实时语音、屏幕观察、stdio MCP、物理接管暂停与本机确认。">
+  <meta name="description" content="单个 <= 25 MiB 原生 Rust 二进制文件，覆盖 Linux（X11 与 Wayland）、macOS 与 Windows。实时语音、屏幕观察、stdio MCP、物理接管暂停与本机确认。">
   <link rel="canonical" href="https://deskdive.dev/zh/">
   <link rel="icon" type="image/png" href="../assets/favicon.png">
   <link rel="alternate" type="text/plain" href="https://deskdive.dev/llms.txt" title="DeskDive LLM Context">
@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="../assets/fonts/fonts.css">
   <link rel="stylesheet" href="../styles.css">
   <meta property="og:title" content="DeskDive | 接任意模型的原生 Rust 桌面控制引擎">
-  <meta property="og:description" content="单个 <= 21 MiB 原生 Rust 二进制文件，覆盖 Linux（X11 与 Wayland）、macOS 与 Windows。实时语音、屏幕观察、stdio MCP、物理接管暂停与本机确认。">
+  <meta property="og:description" content="单个 <= 25 MiB 原生 Rust 二进制文件，覆盖 Linux（X11 与 Wayland）、macOS 与 Windows。实时语音、屏幕观察、stdio MCP、物理接管暂停与本机确认。">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://deskdive.dev/zh/">
   <meta property="og:image" content="https://deskdive.dev/assets/og.png">
@@ -20,7 +20,7 @@
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="DeskDive | 接任意模型的原生 Rust 桌面控制引擎">
-  <meta name="twitter:description" content="单个 <= 21 MiB 原生 Rust 二进制文件，覆盖 Linux（X11 与 Wayland）、macOS 与 Windows。实时语音、屏幕观察、stdio MCP、物理接管暂停与本机确认。">
+  <meta name="twitter:description" content="单个 <= 25 MiB 原生 Rust 二进制文件，覆盖 Linux（X11 与 Wayland）、macOS 与 Windows。实时语音、屏幕观察、stdio MCP、物理接管暂停与本机确认。">
   <meta name="twitter:image" content="https://deskdive.dev/assets/og.png">
   <link rel="alternate" hreflang="en" href="https://deskdive.dev/">
   <link rel="alternate" hreflang="zh-CN" href="https://deskdive.dev/zh/">
@@ -58,7 +58,7 @@
       "name": "DeskDive",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "Linux, macOS, Windows",
-      "softwareVersion": "0.5.1",
+      "softwareVersion": "0.5.2",
       "license": [
         "https://opensource.org/licenses/MIT",
         "https://opensource.org/licenses/Apache-2.0"
@@ -69,7 +69,7 @@
       ],
       "downloadUrl": "https://github.com/lymvista/DeskDive/releases",
       "codeRepository": "https://github.com/lymvista/DeskDive",
-      "description": "Single native Rust binary (<= 21 MiB ceiling) for real-time voice, screen observation, foreground agent shells, and stdio MCP desktop control with any model.",
+      "description": "Single native Rust binary (<= 25 MiB ceiling) for real-time voice, screen observation, foreground agent shells, and stdio MCP desktop control with any model.",
       "offers": {
         "@type": "Offer",
         "price": "0",
@@ -103,7 +103,7 @@
       <div class="wrap hero-grid">
         <div>
           <h1 class="hero-title">接任意模型的原生 Rust 桌面控制引擎。</h1>
-          <p class="hero-lead">单个剥离符号 Rust 二进制文件（硬上限 &lt;= 21 MiB），覆盖 Linux（X11 与 Wayland）、macOS 与 Windows。支持实时语音、屏幕观察与 stdio MCP，物理接管即暂停，高风险操作仅限本机确认。</p>
+          <p class="hero-lead">单个剥离符号 Rust 二进制文件（硬上限 &lt;= 25 MiB），覆盖 Linux（X11 与 Wayland）、macOS 与 Windows。支持实时语音、屏幕观察与 stdio MCP，物理接管即暂停，高风险操作仅限本机确认。</p>
         <div class="install-box" data-install-tabs>
           <div class="install-tabs" role="tablist" aria-label="Install commands">
             <button class="install-tab" type="button" role="tab" aria-selected="true" aria-controls="zh-hero-agent" id="zh-hero-tab-agent">让你的 Agent 一键安装</button>
@@ -133,7 +133,7 @@
         </div>
           <p class="hero-meta">
             <span>MIT OR Apache-2.0</span>
-            <span>主干源码 v0.5.1</span>
+            <span>主干源码 v0.5.2</span>
             <a href="https://github.com/lymvista/DeskDive/releases/latest">SHA256SUMS 与发行包</a>
             <a href="https://github.com/lymvista/DeskDive/blob/main/skills/deskdive/SKILL.md">SKILL.md</a>
           </p>
@@ -341,8 +341,8 @@
             </div>
             <div class="footprint-stack">
               <div class="footprint-card">
-                <div class="footprint-num">&lt;= 21 MiB</div>
-                <div class="footprint-desc">三端剥离符号单文件 Rust 二进制（硬上限 &lt;= 21 MiB，无 Electron，默认无需 CUDA）</div>
+                <div class="footprint-num">&lt;= 25 MiB</div>
+                <div class="footprint-desc">三端剥离符号单文件 Rust 二进制（硬上限 &lt;= 25 MiB，无 Electron，默认无需 CUDA）</div>
               </div>
               <div class="footprint-card">
                 <div class="footprint-num">69-73 ms / ~872 ms</div>

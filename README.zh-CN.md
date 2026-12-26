@@ -1,6 +1,6 @@
 ---
 name: deskdive
-description: 原生 Rust 跨平台桌面操控工具，支持 Linux、macOS 和 Windows。单个精简二进制小于 21 MiB，物理键鼠优先接管，高风险操作仅限本机确认，内置 stdio MCP。
+description: 原生 Rust 跨平台桌面操控工具，支持 Linux、macOS 和 Windows。单个精简二进制小于 25 MiB，物理键鼠优先接管，高风险操作仅限本机确认，内置 stdio MCP。
 ---
 
 <div align="center">
@@ -11,7 +11,7 @@ description: 原生 Rust 跨平台桌面操控工具，支持 Linux、macOS 和 
   <img alt="DeskDive" src="assets/deskdive-logo-light.png" width="260">
 </picture>
 
-<p><strong>单个不到 21 MiB 的 Rust 二进制，让任何 AI 模型或编程 Agent 拥有原生桌面视觉与操控能力。</strong></p>
+<p><strong>单个不到 25 MiB 的 Rust 二进制，让任何 AI 模型或编程 Agent 拥有原生桌面视觉与操控能力。</strong></p>
 
 <p><a href="README.md">English</a> | <strong>简体中文</strong> | <a href="docs/i18n/README.de.md">Deutsch</a> | <a href="docs/i18n/README.ja.md">日本語</a> | <a href="docs/i18n/README.ko.md">한국어</a> | <a href="docs/i18n/README.es.md">Español</a> | <a href="docs/i18n/README.pt-BR.md">Português</a> | <a href="docs/i18n/README.ru.md">Русский</a></p>
 
@@ -30,7 +30,7 @@ description: 原生 Rust 跨平台桌面操控工具，支持 Linux、macOS 和 
 </div>
 
 - **控制权始终在你手里。** 移动物理鼠标或按键会立即暂停并释放按住的键位；高风险操作停在本机 `Confirm` 确认框，外部 MCP 工具无法代点或绕过。
-- **原生速度，零浏览器壳体。** 单个不到 `21 MiB` 的 Rust 二进制直接对接操作系统接口，叠加穿透悬浮层，无 Electron 体积负担，默认不依赖显卡。
+- **原生速度，零浏览器壳体。** 单个不到 `25 MiB` 的 Rust 二进制直接对接操作系统接口，叠加穿透悬浮层，无 Electron 体积负担，默认不依赖显卡。
 - **直接接入你现有工作流。** 可通过 stdio MCP 接入 6 款编程 Agent，也能由 DeskDive 拉起本机已装 Agent CLI，或配合本地 `Ollama` 离线运行。
 
 ---
@@ -57,7 +57,7 @@ description: 原生 Rust 跨平台桌面操控工具，支持 Linux、macOS 和 
 ```sh
 # Linux 或 macOS（Linux 发行包内置 Wayland 支持）
 curl -fsSL https://deskdive.dev/install.sh | sh
-# 从源码构建（v0.5.1，Rust 1.89+；Linux 可加 --features wayland）
+# 从源码构建（v0.5.2，Rust 1.89+；Linux 可加 --features wayland）
 cargo install --locked --git https://github.com/lymvista/DeskDive
 ```
 
@@ -116,7 +116,7 @@ deskdive doctor --json
 
 ![DeskDive 官方发行包体积与各平台核心耗时](assets/deskdive-benchmarks.png)
 
-Linux、macOS 与 Windows 官方精简发行包体积在 **`14.4-18.8 MiB`** 之间，全部低于 `21 MiB` 上限。
+Linux、macOS 与 Windows 官方精简发行包体积在 **`14.4-18.8 MiB`** 之间，全部低于 `25 MiB` 上限。
 
 | 平台 | 发行体积 | 核心实测 | 当前范围 |
 | --- | --- | --- | --- |
@@ -158,7 +158,7 @@ DeskDive 把安全校验放在模型之外。来自界面、CLI、MCP 宿主或�
 | 模型支持 | 5 个角色任意替换本地或云端模型 | 仅限 OpenAI 模型 |
 | 平台覆盖 | Linux（X11 与 Wayland）、macOS、Windows | macOS 与 Windows ChatGPT 客户端（无 Linux） |
 | 交互接口 | 8 语种 TUI、18/19 条 CLI（`--json`）、MCP、`agent_shell` | 消费端桌面应用界面 |
-| 分发方式 | 单二进制（`<= 21 MiB`），自带 Key 或本地运行 | 订阅制方案（详见带日期专题页） |
+| 分发方式 | 单二进制（`<= 25 MiB`），自带 Key 或本地运行 | 订阅制方案（详见带日期专题页） |
 
 带日期的价格测算、地区限制与取舍分析：[对比页](https://deskdive.dev/openai-skydive-alternative/) · [成本测算](https://deskdive.dev/skydive-cost-math/) · [EEA/UK/CH](https://deskdive.dev/openai-skydive-alternative-eu-uk/)。
 

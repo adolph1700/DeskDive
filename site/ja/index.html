@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DeskDive | あらゆるモデルで動くネイティブ Rust デスクトップ制御</title>
-  <meta name="description" content="Linux (X11/Wayland)、macOS、Windows 向けの単一 <= 21 MiB Rust バイナリ。音声、画面認識、stdio MCP、物理操作による即時停止とローカル Confirm 承認。">
+  <meta name="description" content="Linux (X11/Wayland)、macOS、Windows 向けの単一 <= 25 MiB Rust バイナリ。音声、画面認識、stdio MCP、物理操作による即時停止とローカル Confirm 承認。">
   <link rel="canonical" href="https://deskdive.dev/ja/">
   <link rel="icon" type="image/png" href="../assets/favicon.png">
   <link rel="alternate" type="text/plain" href="https://deskdive.dev/llms.txt" title="DeskDive LLM Context">
@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="../assets/fonts/fonts.css">
   <link rel="stylesheet" href="../styles.css">
   <meta property="og:title" content="DeskDive | あらゆるモデルで動くネイティブ Rust デスクトップ制御">
-  <meta property="og:description" content="Linux (X11/Wayland)、macOS、Windows 向けの単一 <= 21 MiB Rust バイナリ。音声、画面認識、stdio MCP、物理操作による即時停止とローカル Confirm 承認。">
+  <meta property="og:description" content="Linux (X11/Wayland)、macOS、Windows 向けの単一 <= 25 MiB Rust バイナリ。音声、画面認識、stdio MCP、物理操作による即時停止とローカル Confirm 承認。">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://deskdive.dev/ja/">
   <meta property="og:image" content="https://deskdive.dev/assets/og.png">
@@ -20,7 +20,7 @@
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="DeskDive | あらゆるモデルで動くネイティブ Rust デスクトップ制御">
-  <meta name="twitter:description" content="Linux (X11/Wayland)、macOS、Windows 向けの単一 <= 21 MiB Rust バイナリ。音声、画面認識、stdio MCP、物理操作による即時停止とローカル Confirm 承認。">
+  <meta name="twitter:description" content="Linux (X11/Wayland)、macOS、Windows 向けの単一 <= 25 MiB Rust バイナリ。音声、画面認識、stdio MCP、物理操作による即時停止とローカル Confirm 承認。">
   <meta name="twitter:image" content="https://deskdive.dev/assets/og.png">
   <link rel="alternate" hreflang="en" href="https://deskdive.dev/">
   <link rel="alternate" hreflang="zh-CN" href="https://deskdive.dev/zh/">
@@ -58,7 +58,7 @@
       "name": "DeskDive",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "Linux, macOS, Windows",
-      "softwareVersion": "0.5.1",
+      "softwareVersion": "0.5.2",
       "license": [
         "https://opensource.org/licenses/MIT",
         "https://opensource.org/licenses/Apache-2.0"
@@ -69,7 +69,7 @@
       ],
       "downloadUrl": "https://github.com/lymvista/DeskDive/releases",
       "codeRepository": "https://github.com/lymvista/DeskDive",
-      "description": "Single native Rust binary (<= 21 MiB ceiling) for real-time voice, screen observation, foreground agent shells, and stdio MCP desktop control with any model.",
+      "description": "Single native Rust binary (<= 25 MiB ceiling) for real-time voice, screen observation, foreground agent shells, and stdio MCP desktop control with any model.",
       "offers": {
         "@type": "Offer",
         "price": "0",
@@ -103,7 +103,7 @@
       <div class="wrap hero-grid">
         <div>
           <h1 class="hero-title">あらゆるモデルで動くネイティブ Rust デスクトップ制御。</h1>
-          <p class="hero-lead">Linux (X11 と Wayland)、macOS、Windows 向けの単一 Rust バイナリ (&lt;= 21 MiB 上限)。リアルタイム音声、画面観察、stdio MCP を備え、物理操作で即時一時停止し、危険な操作はローカル確認が必須です。</p>
+          <p class="hero-lead">Linux (X11 と Wayland)、macOS、Windows 向けの単一 Rust バイナリ (&lt;= 25 MiB 上限)。リアルタイム音声、画面観察、stdio MCP を備え、物理操作で即時一時停止し、危険な操作はローカル確認が必須です。</p>
         <div class="install-box" data-install-tabs>
           <div class="install-tabs" role="tablist" aria-label="Install commands">
             <button class="install-tab" type="button" role="tab" aria-selected="true" aria-controls="ja-hero-agent" id="ja-hero-tab-agent">エージェントで自動導入</button>
@@ -133,7 +133,7 @@
         </div>
           <p class="hero-meta">
             <span>MIT OR Apache-2.0</span>
-            <span>main 上の v0.5.1</span>
+            <span>main 上の v0.5.2</span>
             <a href="https://github.com/lymvista/DeskDive/releases/latest">SHA256SUMS とリリース</a>
             <a href="https://github.com/lymvista/DeskDive/blob/main/skills/deskdive/SKILL.md">SKILL.md</a>
           </p>
@@ -341,8 +341,8 @@
             </div>
             <div class="footprint-stack">
               <div class="footprint-card">
-                <div class="footprint-num">&lt;= 21 MiB</div>
-                <div class="footprint-desc">単一 Rust バイナリ (&lt;= 21 MiB 上限、Electron なし、CUDA 不要)</div>
+                <div class="footprint-num">&lt;= 25 MiB</div>
+                <div class="footprint-desc">単一 Rust バイナリ (&lt;= 25 MiB 上限、Electron なし、CUDA 不要)</div>
               </div>
               <div class="footprint-card">
                 <div class="footprint-num">69-73 ms / ~872 ms</div>

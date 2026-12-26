@@ -4,7 +4,7 @@ All `v0.5.0` release measurements below come from verified stripped builds (`lto
 
 ## Release binary sizes (`v0.5.0`, fat-LTO stripped)
 
-All platforms share a single **`<= 21 MiB` (`22,020,096 B`)** unpacked stripped binary ceiling. Attribution review triggers above `19 MiB` or `+2 MiB` net growth over `v0.4.2`.
+Starting with `v0.5.2`, all platforms share a single **`<= 25 MiB` (`26,214,400 B`)** unpacked stripped binary ceiling (attribution review triggers above `22 MiB` / `23,068,672 B` or `+2 MiB` net growth vs `v0.5.1`). The historical `v0.5.0` and `v0.5.1` tables below were enforced against the prior `<= 21 MiB` (`22,020,096 B`) ceiling.
 
 | Target | Stripped Bytes | MiB | Aligned `v0.4.2` Base | Delta vs `v0.4.2` | Headroom Below `21 MiB` |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -15,7 +15,7 @@ All platforms share a single **`<= 21 MiB` (`22,020,096 B`)** unpacked stripped 
 | **Windows x64** (`x86_64-pc-windows-gnu`, ref build; official release ships `msvc`) | `15,929,344` | `15.191` | `12,515,328` | `+3,414,016` (`+3.256 MiB`) | `6,090,752` (`5.809 MiB`) |
 | **macOS Apple Silicon** (`aarch64-apple-darwin`) | `15,039,024` | `14.342` | `11,756,616` | `+3,282,408` (`+3.130 MiB`) | `6,981,072` (`6.658 MiB`) |
 
-Official CI-only targets (`aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`) are enforced against the same `22,020,096 B` unpacked ceiling in Release CI before artifact publication.
+Official CI-only targets (`aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`) are enforced against the active unpacked ceiling in Release CI (`26,214,400 B` starting in `v0.5.2`; `22,020,096 B` for `v0.5.0` and `v0.5.1`) before artifact publication.
 
 ### Official `v0.5.1` Release artifacts (commit `9a5fb901`)
 
